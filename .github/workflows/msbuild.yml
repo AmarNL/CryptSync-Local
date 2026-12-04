@@ -4,45 +4,67 @@ on:
   push:
     branches: [ main ]
     paths-ignore:
-            - "*.md"
+      - "*.md"
   pull_request:
     branches: [ main ]
     paths-ignore:
-            - "*.md"
+      - "*.md"
+  workflow_dispatch:
 
-env:
-  # Path to the solution file relative to the root of the project.
-  SOLUTION_FILE_PATH: CryptSync.slnx
-
-  # Configuration type to build.
-  # You can convert this to a build matrix if you need coverage of multiple configuration types.
-  # https://docs.github.com/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
-  BUILD_CONFIGURATION: Release
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: windows-2026
+    # This machine has Visual Studio 2022 with ATL, which the code needs.
+    # The newer Windows machines don't have ATL for this compiler version.
+    runs-on: windows-2022
+    timeout-minutes: 60
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
-        fetch-depth: 2
         submodules: recursive
 
-    - name: Add MSBuild to PATH
-      uses: microsoft/setup-msbuild@v2
-      with:
-        vs-version: '[18.0,19.0)'
+    - uses: microsoft/setup-msbuild@v3
 
-    - name: Restore NuGet packages
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: nuget restore ${{env.SOLUTION_FILE_PATH}}
+    - name: Set the version
+      run: ./tools/set-version.ps1
+
+    - name: Get the test library
+      run: nuget restore Tests/packages.config -PackagesDirectory packages
 
     - name: Build x64
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} /p:Platform=x64 ${{env.SOLUTION_FILE_PATH}}
-    - name: Upload artifacts for x64
-      uses: actions/upload-artifact@v4
+      run: msbuild CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=x64
+
+    - name: Build Win32
+      run: msbuild CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=Win32
+
+    - name: Build ARM64
+      run: msbuild CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=ARM64
+
+    - name: Run the tests
+      run: |
+        $test = Get-ChildItem -Recurse -Filter Tests.exe | Where-Object FullName -match '\\x64\\' | Select-Object -First 1
+        if (-not $test) { throw 'Tests.exe was not built' }
+        & $test.FullName
+        exit $LASTEXITCODE
+
+    - name: Make the installers
+      working-directory: src/Setup
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $version = (Get-Content ../../version.txt -Raw).Trim() -replace '\.\d+$'
+        $wix = "${env:WIX}bin"
+        foreach ($kind in '', '64', 'ARM64') {
+          & "$wix/candle.exe" -nologo -out ../../bin/ "Setup$kind.wxs"
+          & "$wix/light.exe" -nologo -ext WixUIExtension -ext WixUtilExtension -cultures:en-us -out "../../bin/CryptSync$kind-$version.msi" "../../bin/Setup$kind.wixobj"
+        }
+
+    - uses: actions/upload-artifact@v7
       with:
-          name: CryptSync64
-          path: bin/Release/x64/CryptSync64.exe
+        name: CryptSync
+        if-no-files-found: error
+        path: |
+          bin/*.msi
+          bin/Release/**/CryptSync*.exe
