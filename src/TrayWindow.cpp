@@ -1,6 +1,6 @@
 // CryptSync - A folder sync tool with encryption
 
-// Copyright (C) 2012-2014, 2016, 2021-2023 - Stefan Kueng
+// Copyright (C) 2012-2014, 2016, 2021-2024, 2026 - Stefan Kueng
 
 // This program is free software; you can redistribute it and/or
 // modify it under the terms of the GNU General Public License
@@ -158,7 +158,6 @@ void CTrayWindow::ShowTrayIcon()
     Shell_NotifyIcon(NIM_DELETE, &m_niData);
     Shell_NotifyIcon(NIM_ADD, &m_niData);
     Shell_NotifyIcon(NIM_SETVERSION, &m_niData);
-    DestroyIcon(m_niData.hIcon);
 }
 
 LRESULT CTrayWindow::HandleCustomMessages(HWND /*hwnd*/, UINT uMsg, WPARAM /*wParam*/, LPARAM /*lParam*/)
@@ -189,12 +188,10 @@ LRESULT CALLBACK CTrayWindow::WinMsgHandler(HWND hwnd, UINT uMsg, WPARAM wParam,
             {
                 if (!pair.m_enabled)
                     continue;
-                std::wstring origPath  = pair.m_origPath;
-                std::wstring cryptPath = pair.m_cryptPath;
                 if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == SrcToDst))
-                    m_watcher.AddPath(origPath);
+                    m_watcher.AddPath(pair.m_origPath);
                 if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == DstToSrc))
-                    m_watcher.AddPath(cryptPath);
+                    m_watcher.AddPath(pair.m_cryptPath);
             }
             SetTimer(*this, TIMER_DETECTCHANGES, TIMER_DETECTCHANGESINTERVAL, nullptr);
             if (g_timer_fullScanInterval > 0)
@@ -249,7 +246,7 @@ LRESULT CALLBACK CTrayWindow::WinMsgHandler(HWND hwnd, UINT uMsg, WPARAM wParam,
                 case WM_MOUSEMOVE:
                 {
                     int   count    = static_cast<int>(m_folderSyncer.GetFailureCount());
-                    WCHAR buf[200] = {0};
+                    WCHAR buf[200] = {};
                     if (count)
                         swprintf_s(buf, L"%d items failed to synchronize", count);
                     else if (m_totalItemsToProcess)
@@ -274,18 +271,41 @@ LRESULT CALLBACK CTrayWindow::WinMsgHandler(HWND hwnd, UINT uMsg, WPARAM wParam,
                 case TIMER_DETECTCHANGES:
                 {
                     SetTimer(*this, TIMER_DETECTCHANGES, TIMER_DETECTCHANGESINTERVAL, nullptr);
+                    /*
+                    * if Options dialog is open, it will become unresponsive until all SyncFile()
+                    * below are done (same thing for TrayWindow icon).
+                    * Options?
+                    * Perhaps temporarily set TIMER_DETECTCHANGES to a small (200 ms?) value
+                    * and keep coming back here until m_lastChangedPaths.empty() is true.
+                    * The "for (auto lastChangedPath)" loop below would be obsolete and
+                    * path re-insertion should be postponed until m_lastChangedPaths.empty,
+                    * to avoid doing very 200 ms.
+                    */
                     if (!m_lastChangedPaths.empty())
                     {
-                        for (const auto& lastChangedPath : m_lastChangedPaths)
+                        for (auto lastChangedPath = m_lastChangedPaths.begin(); lastChangedPath != m_lastChangedPaths.end();)
                         {
-                            if (CIgnores::Instance().IsIgnored(lastChangedPath))
+                            if (CIgnores::Instance().IsIgnored(*lastChangedPath))
+                            {
+                                lastChangedPath = m_lastChangedPaths.erase(lastChangedPath);
                                 continue;
+                            }
 
-                            m_folderSyncer.SyncFile(lastChangedPath);
+                            if (m_folderSyncer.SyncFile(*lastChangedPath))
+                            {
+                                CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": successfully synced %s\n"), lastChangedPath->c_str());
+                                lastChangedPath = m_lastChangedPaths.erase(lastChangedPath);
+                            }
+                            else
+                            {
+                                CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": postponing synced %s\n"), lastChangedPath->c_str());
+                                ++lastChangedPath;
+                            }
                         }
                     }
-                    m_lastChangedPaths = m_watcher.GetChangedPaths();
-                    auto ignores       = m_folderSyncer.GetNotifyIgnores();
+                    auto newPaths = m_watcher.GetChangedPaths();
+                    m_lastChangedPaths.insert(newPaths.begin(), newPaths.end());
+                    auto ignores  = m_folderSyncer.GetNotifyIgnores();
                     if (!m_lastChangedPaths.empty() && !ignores.empty())
                     {
                         for (const auto& ign : ignores)
@@ -319,6 +339,8 @@ LRESULT CALLBACK CTrayWindow::WinMsgHandler(HWND hwnd, UINT uMsg, WPARAM wParam,
                         m_watcher.ClearPaths();
                         for (const auto& pair : g_pairs)
                         {
+                            if (!pair.m_enabled)
+                                continue;
                             std::wstring origPath  = pair.m_origPath;
                             std::wstring cryptPath = pair.m_cryptPath;
                             if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == SrcToDst))
@@ -334,47 +356,63 @@ LRESULT CALLBACK CTrayWindow::WinMsgHandler(HWND hwnd, UINT uMsg, WPARAM wParam,
                 break;
                 case TIMER_FULLSCAN:
                 {
-                    // first handle the notifications
-                    for (int i = 0; i < 2; ++i)
+                    if (!m_folderSyncer.IsRunning())
                     {
-                        if (!m_lastChangedPaths.empty())
+                        // first handle the notifications
+                        for (int i = 0; i < 2; ++i)
                         {
-                            for (const auto& lastChangedPath : m_lastChangedPaths)
+                            if (!m_lastChangedPaths.empty())
                             {
-                                if (CIgnores::Instance().IsIgnored(lastChangedPath))
-                                    continue;
-
-                                m_folderSyncer.SyncFile(lastChangedPath);
-                            }
-                        }
-                        m_lastChangedPaths = m_watcher.GetChangedPaths();
-                        auto ignores       = m_folderSyncer.GetNotifyIgnores();
-                        if (!m_lastChangedPaths.empty() && !ignores.empty())
-                        {
-                            for (const auto& ign : ignores)
-                            {
-                                auto foundIt = m_lastChangedPaths.find(ign);
-                                if (foundIt != m_lastChangedPaths.end())
+                                for (auto lastChangedPath = m_lastChangedPaths.begin(); lastChangedPath != m_lastChangedPaths.end();)
                                 {
-                                    CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": remove notification for file %s\n"), foundIt->c_str());
-                                    m_lastChangedPaths.erase(foundIt);
+                                    if (CIgnores::Instance().IsIgnored(*lastChangedPath))
+                                    {
+                                        lastChangedPath = m_lastChangedPaths.erase(lastChangedPath);
+                                        continue;
+                                    }
+
+                                    if (m_folderSyncer.SyncFile(*lastChangedPath))
+                                    {
+                                        CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": successfully synced %s (TIMER_FULLSCAN)\n"), lastChangedPath->c_str());
+                                        lastChangedPath = m_lastChangedPaths.erase(lastChangedPath);
+                                    }
+                                    else
+                                    {
+                                        CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": postponing synced %s (TIMER_FULLSCAN)\n"), lastChangedPath->c_str());
+                                        ++lastChangedPath;
+                                    }
+                                }
+                            }
+                            auto newPaths = m_watcher.GetChangedPaths();
+                            m_lastChangedPaths.insert(newPaths.begin(), newPaths.end());
+                            auto ignores       = m_folderSyncer.GetNotifyIgnores();
+                            if (!m_lastChangedPaths.empty() && !ignores.empty())
+                            {
+                                for (const auto& ign : ignores)
+                                {
+                                    auto foundIt = m_lastChangedPaths.find(ign);
+                                    if (foundIt != m_lastChangedPaths.end())
+                                    {
+                                        CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": remove notification for file %s\n"), foundIt->c_str());
+                                        m_lastChangedPaths.erase(foundIt);
+                                    }
                                 }
                             }
                         }
-                    }
-                    // now start the full scan
-                    m_folderSyncer.SyncFolders(g_pairs);
-                    m_watcher.ClearPaths();
-                    for (const auto& pair : g_pairs)
-                    {
-                        if (!pair.m_enabled)
-                            continue;
-                        std::wstring origPath  = pair.m_origPath;
-                        std::wstring cryptPath = pair.m_cryptPath;
-                        if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == SrcToDst))
-                            m_watcher.AddPath(origPath);
-                        if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == DstToSrc))
-                            m_watcher.AddPath(cryptPath);
+                        // now start the full scan
+                        m_folderSyncer.SyncFolders(g_pairs);
+                        m_watcher.ClearPaths();
+                        for (const auto& pair : g_pairs)
+                        {
+                            if (!pair.m_enabled)
+                                continue;
+                            std::wstring origPath  = pair.m_origPath;
+                            std::wstring cryptPath = pair.m_cryptPath;
+                            if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == SrcToDst))
+                                m_watcher.AddPath(origPath);
+                            if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == DstToSrc))
+                                m_watcher.AddPath(cryptPath);
+                        }
                     }
                     if (g_timer_fullScanInterval > 0)
                         SetTimer(*this, TIMER_FULLSCAN, g_timer_fullScanInterval, nullptr);
@@ -424,11 +462,15 @@ LRESULT CTrayWindow::DoCommand(int id)
             if (m_bOptionsDialogShown)
                 break;
             m_bOptionsDialogShown = true;
-            COptionsDlg dlg(nullptr);
+            COptionsDlg dlg(m_hwnd, m_folderSyncer);
             dlg.SetUpdateAvailable(m_bNewerVersionAvailable);
             dlg.SetFailures(m_folderSyncer.GetFailures());
             INT_PTR ret           = dlg.DoModal(hResource, IDD_OPTIONS, nullptr);
             m_bOptionsDialogShown = false;
+            // SyncFolders() no longer stops a background task when another.
+            // background task is requested by SyncFolders(). We stop it
+            // directly so next run uses new parameters.
+            m_folderSyncer.Stop();
             if ((ret == IDOK) || (ret == IDCANCEL))
             {
                 g_timer_fullScanInterval = CRegStdDWORD(L"Software\\CryptSync\\FullScanInterval", 60000 * 30);
@@ -437,14 +479,19 @@ LRESULT CTrayWindow::DoCommand(int id)
                 else
                     m_folderSyncer.SetPairs(g_pairs);
                 m_watcher.ClearPaths();
-                for (auto it = g_pairs.cbegin(); it != g_pairs.cend(); ++it)
+                for (const auto& pair : g_pairs)
                 {
-                    std::wstring origPath  = it->m_origPath;
-                    std::wstring cryptPath = it->m_cryptPath;
-                    if ((it->m_syncDir == BothWays) || (it->m_syncDir == SrcToDst))
-                        m_watcher.AddPath(origPath);
-                    if ((it->m_syncDir == BothWays) || (it->m_syncDir == DstToSrc))
-                        m_watcher.AddPath(cryptPath);
+                    if (pair.m_enabled)
+                    {
+                        if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == SrcToDst))
+                        {
+                            m_watcher.AddPath(pair.m_origPath);
+                        }
+                        if ((pair.m_syncDir == BothWays) || (pair.m_syncDir == DstToSrc))
+                        {
+                            m_watcher.AddPath(pair.m_cryptPath);
+                        }
+                    }
                 }
                 SetTimer(*this, TIMER_DETECTCHANGES, TIMER_DETECTCHANGESINTERVAL, nullptr);
                 if (g_timer_fullScanInterval > 0)
@@ -469,7 +516,7 @@ LRESULT CTrayWindow::DoCommand(int id)
         case ID_FILE_SHOWFAILEDSYNCS:
         {
             auto         failures  = m_folderSyncer.GetFailures();
-            std::wstring sFailures = L"the following paths failed to sync:\r\n";
+            std::wstring sFailures = L"The following paths failed to sync:\r\n";
             for (const auto& [failPath, failType] : failures)
             {
                 if (failType == Encrypt)
@@ -481,7 +528,7 @@ LRESULT CTrayWindow::DoCommand(int id)
             }
             CTextDlg dlg(*this);
             dlg.m_text = sFailures;
-            dlg.DoModal(hResource, IDD_TEXTDLG, *this);
+            dlg.DoModal(hResource, IDD_TEXTDLG, nullptr);
         }
         break;
         default:

@@ -1,7 +1,7 @@
 // ShrinkDecoder.h
 
-#ifndef __COMPRESS_SHRINK_DECODER_H
-#define __COMPRESS_SHRINK_DECODER_H
+#ifndef ZIP7_INC_COMPRESS_SHRINK_DECODER_H
+#define ZIP7_INC_COMPRESS_SHRINK_DECODER_H
 
 #include "../../Common/MyCom.h"
 
@@ -10,16 +10,17 @@
 namespace NCompress {
 namespace NShrink {
 
-const unsigned kNumMaxBits = 13;
-const unsigned kNumItems = 1 << kNumMaxBits;
+#define Z7_SHRINK_NUM_MAX_BITS  13
+#define Z7_SHRINK_NUM_ITEMS     (1 << Z7_SHRINK_NUM_MAX_BITS)
+const size_t kNumItems = Z7_SHRINK_NUM_ITEMS;
 
-class CDecoder :
-  public ICompressCoder,
-  public ICompressSetFinishMode,
-  public ICompressGetInStreamProcessedSize,
-  public CMyUnknownImp
-{
-  bool _fullStreamMode;
+Z7_CLASS_IMP_NOQIB_3(
+  CDecoder
+  , ICompressCoder
+  , ICompressSetFinishMode
+  , ICompressGetInStreamProcessedSize
+)
+  UInt32 _fullStreamMode;
   UInt64 _inProcessed;
 
   UInt16 _parents[kNumItems];
@@ -28,16 +29,8 @@ class CDecoder :
 
   HRESULT CodeReal(ISequentialInStream *inStream, ISequentialOutStream *outStream,
       const UInt64 *inSize, const UInt64 *outSize, ICompressProgressInfo *progress);
-
 public:
-  MY_UNKNOWN_IMP2(
-      ICompressSetFinishMode,
-      ICompressGetInStreamProcessedSize)
-
-  STDMETHOD(Code)(ISequentialInStream *inStream, ISequentialOutStream *outStream,
-      const UInt64 *inSize, const UInt64 *outSize, ICompressProgressInfo *progress);
-  STDMETHOD(SetFinishMode)(UInt32 finishMode);
-  STDMETHOD(GetInStreamProcessedSize)(UInt64 *value);
+  CDecoder(): _fullStreamMode(0) {}
 };
 
 }}

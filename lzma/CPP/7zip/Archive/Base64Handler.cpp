@@ -6,15 +6,12 @@
 
 #include "../../Common/ComTry.h"
 #include "../../Common/MyBuffer.h"
-#include "../../Common/IntToString.h"
-#include "../../Common/MyVector.h"
 
 #include "../../Windows/PropVariant.h"
 
 #include "../Common/ProgressUtils.h"
 #include "../Common/RegisterArc.h"
 #include "../Common/StreamUtils.h"
-#include "../Common/InBuffer.h"
 
 /*
 spaces:
@@ -27,7 +24,6 @@ end of stream markers: '=' (0x3d):
   "="  , if numBytes (% 3 == 2)
   "==" , if numBytes (% 3 == 1)
 */
-
 
 static const Byte k_Base64Table[256] =
 {
@@ -62,7 +58,7 @@ API_FUNC_static_IsArc IsArc_Base64(const Byte *p, size_t size)
   {
     if (size == 0)
       return k_IsArc_Res_NEED_MORE;
-    UInt32 c = k_Base64Table[(Byte)(*p++)];
+    const unsigned c = k_Base64Table[(Byte)(*p++)];
     size--;
     if (c < 64)
     {
@@ -98,7 +94,7 @@ API_FUNC_static_IsArc IsArc_Base64(const Byte *p, size_t size)
   {
     if (size == 0)
       return k_IsArc_Res_NEED_MORE;
-    UInt32 c = k_Base64Table[(Byte)(*p++)];
+    const unsigned c = k_Base64Table[(Byte)(*p++)];
     size--;
     if (c != k_Code_Equals)
       return k_IsArc_Res_NO;
@@ -108,7 +104,7 @@ API_FUNC_static_IsArc IsArc_Base64(const Byte *p, size_t size)
   {
     if (size == 0)
       return k_IsArc_Res_YES;
-    UInt32 c = k_Base64Table[(Byte)(*p++)];
+    const unsigned c = k_Base64Table[(Byte)(*p++)];
     size--;
     if (c == k_Code_Space)
       continue;
@@ -126,8 +122,13 @@ enum EBase64Res
   k_Base64_RES_UnexpectedChar
 };
 
+struct CState
+{
+  const Byte *srcEnd;
+  const Byte *destEnd;
+};
 
-static EBase64Res Base64ToBin(Byte *p, size_t size, const Byte **srcEnd, Byte **destEnd)
+static EBase64Res Base64ToBin(Byte *p, size_t size, CState &state)
 {
   Byte *dest = p;
   UInt32 val = 1;
@@ -148,9 +149,9 @@ static EBase64Res Base64ToBin(Byte *p, size_t size, const Byte **srcEnd, Byte **
       val = (val << 6) | c;
       if ((val & ((UInt32)1 << 24)) == 0)
         continue;
-      dest[0] = (Byte)(val >> 16);
-      dest[1] = (Byte)(val >> 8);
       dest[2] = (Byte)(val);
+      dest[1] = (Byte)(val >>= 8);
+      dest[0] = (Byte)(val >> 8);
       dest += 3;
       val = 1;
       continue;
@@ -195,19 +196,19 @@ static EBase64Res Base64ToBin(Byte *p, size_t size, const Byte **srcEnd, Byte **
     *dest++ = (Byte)(val >> 4);
   }
   
-  *srcEnd = p;
-  *destEnd = dest;
+  state.srcEnd = p;
+  state.destEnd = dest;
   return res;
 }
 
 
-static const Byte *Base64_SkipSpaces(const Byte *p, size_t size)
+static const Byte *Base64_SkipSpaces(const Byte *p Z7_lifetimebound, size_t size)
 {
   for (;;)
   {
     if (size == 0)
       return p;
-    UInt32 c = k_Base64Table[(Byte)(*p++)];
+    const UInt32 c = k_Base64Table[(Byte)(*p++)];
     size--;
     if (c == k_Code_Space)
       continue;
@@ -218,23 +219,23 @@ static const Byte *Base64_SkipSpaces(const Byte *p, size_t size)
 
 // the following function is used by DmgHandler.cpp
 
-Byte *Base64ToBin(Byte *dest, const char *src);
-Byte *Base64ToBin(Byte *dest, const char *src)
+Byte *Base64ToBin(Byte *dest Z7_lifetimebound, const char *src);
+Byte *Base64ToBin(Byte *dest Z7_lifetimebound, const char *src)
 {
   UInt32 val = 1;
   
   for (;;)
   {
-    UInt32 c = k_Base64Table[(Byte)(*src++)];
+    const UInt32 c = k_Base64Table[(Byte)(*src++)];
 
     if (c < 64)
     {
       val = (val << 6) | c;
       if ((val & ((UInt32)1 << 24)) == 0)
         continue;
-      dest[0] = (Byte)(val >> 16);
-      dest[1] = (Byte)(val >> 8);
       dest[2] = (Byte)(val);
+      dest[1] = (Byte)(val >>= 8);
+      dest[0] = (Byte)(val >> 8);
       dest += 3;
       val = 1;
       continue;
@@ -266,7 +267,7 @@ Byte *Base64ToBin(Byte *dest, const char *src)
 
   for (;;)
   {
-    Byte c = k_Base64Table[(Byte)(*src++)];
+    const Byte c = k_Base64Table[(Byte)(*src++)];
     if (c == k_Code_Space)
       continue;
     if (c == k_Code_Zero)
@@ -279,36 +280,31 @@ Byte *Base64ToBin(Byte *dest, const char *src)
 namespace NArchive {
 namespace NBase64 {
 
-class CHandler:
-  public IInArchive,
-  public CMyUnknownImp
-{
+Z7_CLASS_IMP_CHandler_IInArchive_0
+
   bool _isArc;
   UInt64 _phySize;
   size_t _size;
   EBase64Res _sres;
   CByteBuffer _data;
-public:
-  MY_UNKNOWN_IMP1(IInArchive)
-  INTERFACE_IInArchive(;)
 };
 
 static const Byte kProps[] =
 {
   kpidSize,
-  kpidPackSize,
+  kpidPackSize
 };
 
 IMP_IInArchive_Props
 IMP_IInArchive_ArcProps_NO_Table
 
-STDMETHODIMP CHandler::GetNumberOfItems(UInt32 *numItems)
+Z7_COM7F_IMF(CHandler::GetNumberOfItems(UInt32 *numItems))
 {
   *numItems = 1;
   return S_OK;
 }
 
-STDMETHODIMP CHandler::GetArchiveProperty(PROPID propID, PROPVARIANT *value)
+Z7_COM7F_IMF(CHandler::GetArchiveProperty(PROPID propID, PROPVARIANT *value))
 {
   NWindows::NCOM::CPropVariant prop;
   switch (propID)
@@ -328,7 +324,7 @@ STDMETHODIMP CHandler::GetArchiveProperty(PROPID propID, PROPVARIANT *value)
   return S_OK;
 }
 
-STDMETHODIMP CHandler::GetProperty(UInt32 /* index */, PROPID propID, PROPVARIANT *value)
+Z7_COM7F_IMF(CHandler::GetProperty(UInt32 /* index */, PROPID propID, PROPVARIANT *value))
 {
   // COM_TRY_BEGIN
   NWindows::NCOM::CPropVariant prop;
@@ -349,22 +345,22 @@ static HRESULT ReadStream_OpenProgress(ISequentialInStream *stream, void *data, 
   while (size != 0)
   {
     const UInt32 kBlockSize = ((UInt32)1 << 24);
-    UInt32 curSize = (size < kBlockSize) ? (UInt32)size : kBlockSize;
+    const UInt32 curSize = (size < kBlockSize) ? (UInt32)size : kBlockSize;
     UInt32 processedSizeLoc;
-    RINOK(stream->Read(data, curSize, &processedSizeLoc));
+    RINOK(stream->Read(data, curSize, &processedSizeLoc))
     if (processedSizeLoc == 0)
       return E_FAIL;
     data = (void *)((Byte *)data + processedSizeLoc);
     size -= processedSizeLoc;
     bytes += processedSizeLoc;
     const UInt64 files = 1;
-    RINOK(openCallback->SetCompleted(&files, &bytes));
+    RINOK(openCallback->SetCompleted(&files, &bytes))
   }
   return S_OK;
 }
 
 
-STDMETHODIMP CHandler::Open(IInStream *stream, const UInt64 *, IArchiveOpenCallback *openCallback)
+Z7_COM7F_IMF(CHandler::Open(IInStream *stream, const UInt64 *, IArchiveOpenCallback *openCallback))
 {
   COM_TRY_BEGIN
   {
@@ -373,19 +369,16 @@ STDMETHODIMP CHandler::Open(IInStream *stream, const UInt64 *, IArchiveOpenCallb
       const unsigned kStartSize = 1 << 12;
       _data.Alloc(kStartSize);
       size_t size = kStartSize;
-      RINOK(ReadStream(stream, _data, &size));
-      UInt32 isArcRes = IsArc_Base64(_data, size);
-      if (isArcRes == k_IsArc_Res_NO)
+      RINOK(ReadStream(stream, _data, &size))
+      if (IsArc_Base64(_data, size) == k_IsArc_Res_NO)
         return S_FALSE;
     }
     _isArc = true;
 
     UInt64 packSize64;
-    RINOK(stream->Seek(0, STREAM_SEEK_END, &packSize64));
-
+    RINOK(InStream_GetSize_SeekToEnd(stream, packSize64))
     if (packSize64 == 0)
       return S_FALSE;
-
     size_t curSize = 1 << 16;
     if (curSize > packSize64)
       curSize = (size_t)packSize64;
@@ -393,22 +386,21 @@ STDMETHODIMP CHandler::Open(IInStream *stream, const UInt64 *, IArchiveOpenCallb
 
     for (;;)
     {
-      RINOK(stream->Seek(0, STREAM_SEEK_SET, NULL));
+      RINOK(InStream_SeekSet(stream, 0))
       
       _data.Alloc(curSize);
-      RINOK(ReadStream_OpenProgress(stream, _data, curSize, openCallback));
+      RINOK(ReadStream_OpenProgress(stream, _data, curSize, openCallback))
       
-      const Byte *srcEnd;
-      Byte *dest;
-      _sres = Base64ToBin(_data, curSize, &srcEnd, &dest);
-      _size = dest - _data;
-      size_t mainSize = srcEnd - _data;
+      CState state;
+      _sres = Base64ToBin(_data, curSize, state);
+      _size = (size_t)(state.destEnd - _data);
+      const size_t mainSize = (size_t)(state.srcEnd - _data);
       _phySize = mainSize;
       if (_sres == k_Base64_RES_UnexpectedChar)
         break;
       if (curSize != mainSize)
       {
-        const Byte *end2 = Base64_SkipSpaces(srcEnd, curSize - mainSize);
+        const Byte *end2 = Base64_SkipSpaces(state.srcEnd, curSize - mainSize);
         if ((size_t)(end2 - _data) != curSize)
           break;
         _phySize = curSize;
@@ -431,59 +423,45 @@ STDMETHODIMP CHandler::Open(IInStream *stream, const UInt64 *, IArchiveOpenCallb
   COM_TRY_END
 }
 
-STDMETHODIMP CHandler::Close()
+Z7_COM7F_IMF(CHandler::Close())
 {
+  _isArc = false;
   _phySize = 0;
   _size = 0;
-  _isArc = false;
   _sres = k_Base64_RES_MaybeFinished;
   _data.Free();
   return S_OK;
 }
 
 
-STDMETHODIMP CHandler::Extract(const UInt32 *indices, UInt32 numItems,
-    Int32 testMode, IArchiveExtractCallback *extractCallback)
+Z7_COM7F_IMF(CHandler::Extract(const UInt32 *indices, UInt32 numItems,
+    Int32 testMode, IArchiveExtractCallback *extractCallback))
 {
   COM_TRY_BEGIN
-  bool allFilesMode = (numItems == (UInt32)(Int32)-1);
-  if (allFilesMode)
-    numItems = 1;
   if (numItems == 0)
     return S_OK;
-  if (numItems != 1 || *indices != 0)
+  if (numItems != (UInt32)(Int32)-1 && (numItems != 1 || indices[0] != 0))
     return E_INVALIDARG;
 
-  RINOK(extractCallback->SetTotal(_size));
-
-  CLocalProgress *lps = new CLocalProgress;
-  CMyComPtr<ICompressProgressInfo> progress = lps;
+  RINOK(extractCallback->SetTotal(_size))
+  CMyComPtr2_Create<ICompressProgressInfo, CLocalProgress> lps;
   lps->Init(extractCallback, false);
-
+  // RINOK(lps->SetCur())
+  Int32 opRes;
   {
-    lps->InSize = lps->OutSize = 0;
-    RINOK(lps->SetCur());
-
     CMyComPtr<ISequentialOutStream> realOutStream;
-    Int32 askMode = testMode ?
+    const Int32 askMode = testMode ?
         NExtract::NAskMode::kTest :
         NExtract::NAskMode::kExtract;
-    
-    RINOK(extractCallback->GetStream(0, &realOutStream, askMode));
-    
+    RINOK(extractCallback->GetStream(0, &realOutStream, askMode))
     if (!testMode && !realOutStream)
       return S_OK;
-
-    extractCallback->PrepareOperation(askMode);
-
+    RINOK(extractCallback->PrepareOperation(askMode))
     if (realOutStream)
     {
-      RINOK(WriteStream(realOutStream, (const Byte *)_data, _size));
-      realOutStream.Release();
+      RINOK(WriteStream(realOutStream, (const Byte *)_data, _size))
     }
-  
-    Int32 opRes = NExtract::NOperationResult::kOK;
-
+    opRes = NExtract::NOperationResult::kOK;
     if (_sres != k_Base64_RES_Finished)
     {
       if (_sres == k_Base64_RES_NeedMoreInput)
@@ -491,21 +469,21 @@ STDMETHODIMP CHandler::Extract(const UInt32 *indices, UInt32 numItems,
       else if (_sres == k_Base64_RES_UnexpectedChar)
         opRes = NExtract::NOperationResult::kDataError;
     }
-
-    RINOK(extractCallback->SetOperationResult(opRes));
   }
-  
-  lps->InSize = _phySize;
-  lps->OutSize = _size;
-  return lps->SetCur();
-
+  RINOK(extractCallback->SetOperationResult(opRes))
+  CLocalProgress *lps2 = lps.ClsPtr();
+  lps2->InSize = _phySize;
+  lps2->OutSize = _size;
+  return lps2->SetCur();
   COM_TRY_END
 }
 
 REGISTER_ARC_I_NO_SIG(
-  "Base64", "b64", 0, 0xC5,
+  "Base64", "b64", NULL, 0xC5,
   0,
-  NArcInfoFlags::kKeepName | NArcInfoFlags::kStartOpen | NArcInfoFlags::kByExtOnlyOpen,
+    NArcInfoFlags::kKeepName
+  | NArcInfoFlags::kStartOpen
+  | NArcInfoFlags::kByExtOnlyOpen,
   IsArc_Base64)
 
 }}

@@ -1,6 +1,6 @@
 // CryptSync - A folder sync tool with encryption
 
-// Copyright (C) 2012-2016, 2018-2021, 2023 - Stefan Kueng
+// Copyright (C) 2012-2016, 2018-2021, 2023-2024 - Stefan Kueng
 
 // This program is free software; you can redistribute it and/or
 // modify it under the terms of the GNU General Public License
@@ -28,18 +28,19 @@
 #include "DebugOutput.h"
 #include "CircularLog.h"
 #include "OnOutOfScope.h"
+#include "COMPtrs.h"
 
 #include <process.h>
 #include <shlobj.h>
 #include <cctype>
 #include <algorithm>
+#include <comdef.h>
 
 #include "../base4k/base4k.h"
 #include "../lzma/Wrapper-CPP/C7Zip.h"
 
 CFolderSync::CFolderSync()
-    : m_gnuPg(L"%ProgramFiles%\\GNU\\GnuPG\\Pub\\gpg.exe")
-    , m_parentWnd(nullptr)
+    : m_parentWnd(nullptr)
     , m_trayWnd(nullptr)
     , m_pProgDlg(nullptr)
     , m_progress(0)
@@ -47,41 +48,54 @@ CFolderSync::CFolderSync()
     , m_bRunning(FALSE)
     , m_decryptOnly(false)
 {
-    wchar_t buf[1024] = {0};
-    GetModuleFileName(nullptr, buf, 1024);
-    std::wstring dir = buf;
-    dir              = dir.substr(0, dir.find_last_of('\\'));
-    m_gnuPg          = CStringUtils::ExpandEnvironmentStrings(m_gnuPg);
-    if (!PathFileExists(m_gnuPg.c_str()))
+    static const wchar_t *gnuPgInstallPaths[] = {
+        L"%ProgramFiles%\\GNU\\GnuPG\\Pub\\gpg.exe",
+#ifdef _WIN64
+        L"%ProgramFiles(x86)%\\GNU\\GnuPG\\Pub\\gpg.exe",
+        L"%ProgramFiles(x86)%\\GnuPG\\bin\\gpg.exe", // gpg (GnuPG) 2.4.5
+#else
+        L"%ProgramW6432%\\GNU\\GnuPG\\Pub\\gpg.exe",
+#endif
+        L"%ProgramFiles%\\GNU\\GnuPG\\gpg.exe", // try the old version 1 of gpg
+#ifdef _WIN64
+        L"%ProgramW6432%\\GNU\\GnuPG\\gpg.exe"
+#else
+        L"%ProgramW6432%\\GNU\\GnuPG\\gpg.exe"
+#endif
+    };
+
+    bool bgnuPgFound = false;
+    for (const auto gnuPgInstallPath : gnuPgInstallPaths)
     {
-#ifdef _WIN64
-        m_gnuPg = L"%ProgramFiles(x86)%\\GNU\\GnuPG\\Pub\\gpg.exe";
-#else
-        m_gnuPg = L"%ProgramW6432%\\GNU\\GnuPG\\Pub\\gpg.exe";
-#endif
-        m_gnuPg = CStringUtils::ExpandEnvironmentStrings(m_gnuPg);
-        if (!PathFileExists(m_gnuPg.c_str()))
+        m_gnuPg = CStringUtils::ExpandEnvironmentStrings(gnuPgInstallPath);
+        if (PathFileExists(m_gnuPg.c_str()))
         {
-            // try the old version 1 of gpg
-            m_gnuPg = L"%ProgramFiles%\\GNU\\GnuPG\\gpg.exe";
-            m_gnuPg = CStringUtils::ExpandEnvironmentStrings(m_gnuPg);
-            if (!PathFileExists(m_gnuPg.c_str()))
-            {
-#ifdef _WIN64
-                m_gnuPg = L"%ProgramW6432%\\GNU\\GnuPG\\gpg.exe";
-#else
-                m_gnuPg = L"%ProgramW6432%\\GNU\\GnuPG\\gpg.exe";
-#endif
-                m_gnuPg = CStringUtils::ExpandEnvironmentStrings(m_gnuPg);
-                if (!PathFileExists(m_gnuPg.c_str()))
-                    m_gnuPg = dir + L"\\gpg.exe";
-            }
+            bgnuPgFound = true;
+            break;
         }
+    }
+    if (!bgnuPgFound)
+    {
+        wchar_t buf[1024] = {};
+        GetModuleFileName(nullptr, buf, 1024);
+        std::wstring dir = buf;
+        dir              = dir.substr(0, dir.find_last_of('\\'));
+
+        m_gnuPg          = dir + L"\\gpg.exe";
     }
 }
 
 CFolderSync::~CFolderSync()
 {
+    // Thread not always stopped when instance is deleted. For example,
+    // selecting the Exit context menu on the icon while the Options
+    // dialog is displayed can result in crashes. Here is how:
+    // DoModal() on the Options dialog returns as the dialog is closed by
+    // Windows and the CFolderSync thread will *then* be
+    // created, running in parallel to the main thread which is
+    // deleting this instance. CPathWatcher::~CPathWatcher()
+    // also calls its Stop method.
+    Stop();
 }
 
 void CFolderSync::Stop()
@@ -98,16 +112,38 @@ void CFolderSync::SetPairs(const PairVector& pv)
 {
     CAutoWriteLock locker(m_guard);
     m_pairs = pv;
+    for (auto it = m_pairs.begin(); it != m_pairs.end(); ++it)
+    {
+        it->m_cryptPath = CPathUtils::AdjustForMaxPath(it->m_cryptPath);
+        it->m_origPath  = CPathUtils::AdjustForMaxPath(it->m_origPath);
+    }
 }
 
 void CFolderSync::SyncFolders(const PairVector& pv, HWND hWnd)
 {
+    if (m_parentWnd != nullptr)
+    {   // An interactive sync is in progress
+        if (hWnd == nullptr)
+            return;                  // skip this background sync request (interactive prioritized)
+        assert(hWnd == m_parentWnd); // New interative sync request
+    }
+    else
+    {
+        if (m_bRunning && hWnd == nullptr)
+        {
+            // let current sync complete, if we stopped it
+            // some folders might never sync (calling this method
+            // faster than time it needs to complete
+            return;
+        }
+        // no sync in progress or requesting a foreground sync, start this one
+    }
     if (m_bRunning)
     {
         Stop();
     }
     CAutoWriteLock locker(m_guard);
-    m_pairs               = pv;
+    SetPairs(pv);
     m_parentWnd           = hWnd;
     unsigned int threadId = 0;
     InterlockedExchange(&m_bRunning, TRUE);
@@ -117,7 +153,7 @@ void CFolderSync::SyncFolders(const PairVector& pv, HWND hWnd)
 int CFolderSync::SyncFoldersWait(const PairVector& pv, HWND hWnd)
 {
     CAutoWriteLock locker(m_guard);
-    m_pairs     = pv;
+    SetPairs(pv);
     m_parentWnd = hWnd;
     InterlockedExchange(&m_bRunning, TRUE);
     return SyncFolderThread();
@@ -178,24 +214,26 @@ int CFolderSync::SyncFolderThread()
     return ret;
 }
 
-void CFolderSync::SyncFile(const std::wstring& path)
+bool CFolderSync::SyncFile(const std::wstring& path)
 {
     // check if the path notification comes from a folder that's
-    // currently synced in the sync thread
+    // currently synced in the sync thread. If so, we "requeue" the
+    // SyncFile since it is possible the sync thread may have already passed the
+    // syncing of this file.
     {
         std::wstring s = m_currentPath.m_origPath;
         if (!s.empty())
         {
             if ((path.size() > s.size()) &&
                 (_wcsicmp(s.c_str(), path.substr(0, s.size()).c_str()) == 0))
-                return;
+                return false;
         }
         s = m_currentPath.m_cryptPath;
         if (!s.empty())
         {
             if ((path.size() > s.size()) &&
                 (_wcsicmp(s.c_str(), path.substr(0, s.size()).c_str()) == 0))
-                return;
+                return false;
         }
     }
 
@@ -203,6 +241,8 @@ void CFolderSync::SyncFile(const std::wstring& path)
     CAutoReadLock locker(m_guard);
     for (auto it = m_pairs.cbegin(); it != m_pairs.cend(); ++it)
     {
+        if (!it->m_enabled)
+            continue;
         std::wstring s = it->m_origPath;
         if (path.size() > s.size())
         {
@@ -224,14 +264,16 @@ void CFolderSync::SyncFile(const std::wstring& path)
             }
         }
     }
+    return true;
 }
 
-void CFolderSync::SyncFile(const std::wstring& path, const PairData& pt)
+void CFolderSync::SyncFile(const std::wstring& plainPath, const PairData& pt)
 {
     std::wstring orig  = pt.m_origPath;
     std::wstring crypt = pt.m_cryptPath;
     if (orig.empty() || crypt.empty())
         return;
+    auto path = plainPath;
     if (pt.IsIgnored(path))
         return;
     if (!pt.m_enabled)
@@ -267,11 +309,10 @@ void CFolderSync::SyncFile(const std::wstring& path, const PairData& pt)
         }
         crypt = path;
     }
-    crypt                                   = CPathUtils::AdjustForMaxPath(crypt);
-    orig                                    = CPathUtils::AdjustForMaxPath(orig);
+    path                                    = plainPath;
 
-    WIN32_FILE_ATTRIBUTE_DATA fDataOrig     = {0};
-    WIN32_FILE_ATTRIBUTE_DATA fDdataCrypt   = {0};
+    WIN32_FILE_ATTRIBUTE_DATA fDataOrig     = {};
+    WIN32_FILE_ATTRIBUTE_DATA fDdataCrypt   = {};
     bool                      bOrigMissing  = false;
     bool                      bCryptMissing = false;
     if (!GetFileAttributesEx(orig.c_str(), GetFileExInfoStandard, &fDataOrig))
@@ -294,7 +335,7 @@ void CFolderSync::SyncFile(const std::wstring& path, const PairData& pt)
     {
         if (pt.m_syncDeleted)
         {
-            // original file got deleted
+            // original file got deleted.
             // delete the encrypted file
             {
                 CAutoWriteLock nLocker(m_notingGuard);
@@ -303,29 +344,17 @@ void CFolderSync::SyncFile(const std::wstring& path, const PairData& pt)
             CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": file %s does not exist, delete file %s\n"), orig.c_str(), crypt.c_str());
             CCircularLog::Instance()(_T("INFO:    file %s does not exist, delete file %s"), orig.c_str(), crypt.c_str());
 
-            SHFILEOPSTRUCT fop = {nullptr};
-            fop.wFunc          = FO_DELETE;
-            fop.fFlags         = FOF_ALLOWUNDO | FOF_FILESONLY | FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOF_SILENT | FOF_NORECURSION;
-            auto delBuf        = std::make_unique<wchar_t[]>(crypt.size() + 2);
-            wcscpy_s(delBuf.get(), crypt.size() + 2, crypt.c_str());
-            delBuf[crypt.size()]     = 0;
-            delBuf[crypt.size() + 1] = 0;
-            fop.pFrom                = delBuf.get();
-            if (SHFileOperation(&fop))
+            if (!DeletePathToTrash(crypt) || bCryptMissing)
             {
                 // in case the notification was for a folder that got removed,
                 // the GetDecryptedFilename() call above added the .cryptsync extension which
                 // folders don't have. Remove that extension and try deleting again.
-                crypt = crypt.substr(0, crypt.find_last_of('.'));
-                wcscpy_s(delBuf.get(), crypt.size() + 2, crypt.c_str());
-                delBuf[crypt.size()]     = 0;
-                delBuf[crypt.size() + 1] = 0;
-                fop.pFrom                = delBuf.get();
-                if (SHFileOperation(&fop))
+                auto crypt2 = crypt.substr(0, crypt.find_last_of('.'));
+                if (!DeletePathToTrash(crypt2))
                 {
                     // could not delete file to the trashbin, so delete it directly
                     DeleteFile(crypt.c_str());
-                    DeleteFile(delBuf.get());
+                    DeleteFile(crypt2.c_str());
                 }
             }
             return;
@@ -342,7 +371,7 @@ void CFolderSync::SyncFile(const std::wstring& path, const PairData& pt)
     {
         if (pt.m_syncDeleted)
         {
-            // encrypted file got deleted
+            // encrypted file got deleted.
             // delete the original file as well
             {
                 CAutoWriteLock nLocker(m_notingGuard);
@@ -368,15 +397,7 @@ void CFolderSync::SyncFile(const std::wstring& path, const PairData& pt)
                 CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": file %s does not exist, delete file %s\n"), crypt.c_str(), orig.c_str());
                 CCircularLog::Instance()(_T("INFO:    file %s does not exist, delete file %s"), crypt.c_str(), orig.c_str());
 
-                SHFILEOPSTRUCT fop = {nullptr};
-                fop.wFunc          = FO_DELETE;
-                fop.fFlags         = FOF_ALLOWUNDO | FOF_FILESONLY | FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOF_SILENT | FOF_NORECURSION;
-                auto delBuf        = std::make_unique<wchar_t[]>(orig.size() + 2);
-                wcscpy_s(delBuf.get(), orig.size() + 2, orig.c_str());
-                delBuf[orig.size()]     = 0;
-                delBuf[orig.size() + 1] = 0;
-                fop.pFrom               = delBuf.get();
-                if (SHFileOperation(&fop))
+                if (!DeletePathToTrash(orig))
                 {
                     // could not delete file to the trashbin, so delete it directly
                     DeleteFile(orig.c_str());
@@ -525,10 +546,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
         m_pProgDlg->SetLine(2, L"");
         m_pProgDlg->SetProgress(m_progress, m_progressTotal);
     }
-    if (m_trayWnd)
-        PostMessage(m_trayWnd, WM_PROGRESS, m_progress, m_progressTotal);
     {
-        CAutoFile hTest = CreateFile(CPathUtils::AdjustForMaxPath(pt.m_origPath).c_str(), GENERIC_READ, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        CAutoFile hTest = CreateFile(pt.m_origPath.c_str(), GENERIC_READ, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (!hTest)
         {
             CCircularLog::Instance()(L"ERROR:   error accessing path \"%s\", skipped", pt.m_origPath.c_str());
@@ -536,10 +555,10 @@ int CFolderSync::SyncFolder(const PairData& pt)
         }
     }
     {
-        CAutoFile hTest = CreateFile(CPathUtils::AdjustForMaxPath(pt.m_cryptPath).c_str(), GENERIC_READ, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        CAutoFile hTest = CreateFile(pt.m_cryptPath.c_str(), GENERIC_READ, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (!hTest)
         {
-            CCircularLog::Instance()(L"ERROR:   error accessing path \"%s\", skipped", pt.m_origPath.c_str());
+            CCircularLog::Instance()(L"ERROR:   error accessing path \"%s\", skipped", pt.m_cryptPath.c_str());
             return ErrorAccess;
         }
     }
@@ -569,6 +588,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
 
     int retVal = ErrorNone;
 
+    if (m_trayWnd)
+        PostMessage(m_trayWnd, WM_PROGRESS, m_progress, m_progressTotal);
     m_progressTotal += static_cast<DWORD>(origFileList.size() + cryptFileList.size());
 
     auto lastSaveTicks = GetTickCount64();
@@ -613,8 +634,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
                 CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": file %s does not exist in encrypted folder\n"), it->first.c_str());
                 if (bCopyOnly)
                 {
-                    std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, it->first));
-                    std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                    std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
+                    std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                     CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), origPath.c_str(), cryptPath.c_str());
                     bool bCopyFileResult = CopyFile(origPath.c_str(), cryptPath.c_str(), FALSE);
                     if (!bCopyFileResult)
@@ -634,8 +655,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
                 }
                 else
                 {
-                    std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, GetEncryptedFilename(it->first, pt.m_password, pt.m_encNames, pt.m_encNamesNew, pt.m_use7Z, pt.m_useGpg)));
-                    std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                    std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, GetEncryptedFilename(it->first, pt.m_password, pt.m_encNames, pt.m_encNamesNew, pt.m_use7Z, pt.m_useGpg));
+                    std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                     if (!EncryptFile(origPath, cryptPath, pt.m_password, it->second, pt.m_useGpg, bCryptOnly, pt.m_compressSize, pt.m_ResetOriginalArchAttr))
                         retVal |= ErrorCrypt;
                 }
@@ -647,26 +668,17 @@ int CFolderSync::SyncFolder(const PairData& pt)
                     // remove the original file
                     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": counterpart of file %s does not exist in crypted folder, delete file\n"), it->first.c_str());
                     CCircularLog::Instance()(_T("INFO:    counterpart of file %s does not exist in crypted folder, delete file"), it->first.c_str());
-                    SHFILEOPSTRUCT fop  = {nullptr};
-                    fop.wFunc           = FO_DELETE;
-                    fop.fFlags          = FOF_ALLOWUNDO | FOF_FILESONLY | FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOF_SILENT | FOF_NORECURSION;
-                    std::wstring orig   = CPathUtils::Append(pt.m_origPath, it->second.fileRelPath);
-                    auto         delBuf = std::make_unique<wchar_t[]>(orig.size() + 2);
-                    wcscpy_s(delBuf.get(), orig.size() + 2, orig.c_str());
-                    delBuf[orig.size()]     = 0;
-                    delBuf[orig.size() + 1] = 0;
-                    fop.pFrom               = delBuf.get();
+                    std::wstring orig = CPathUtils::Append(pt.m_origPath, it->second.fileRelPath);
                     {
                         CAutoWriteLock nLocker(m_notingGuard);
                         m_notifyIgnores.insert(orig);
                     }
-                    if (SHFileOperation(&fop))
+                    if (!DeletePathToTrash(orig))
                     {
                         // could not delete file to the trashbin, so delete it directly
-                        DeleteFile(it->first.c_str());
+                        DeleteFile(orig.c_str());
                     }
                 }
-
                 else
                 {
                     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": counterpart of file %s does not exist in crypted folder and sync deleted not set, skipping delete file\n"), it->first.c_str());
@@ -736,8 +748,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
                     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": file %s is older than its encrypted partner\n"), it->first.c_str());
                     if (bCopyOnly)
                     {
-                        std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, it->first));
-                        std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                        std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
+                        std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                         CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), cryptPath.c_str(), origPath.c_str());
                         if (!CopyFile(cryptPath.c_str(), origPath.c_str(), FALSE))
                         {
@@ -750,8 +762,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
                     }
                     else
                     {
-                        std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, GetEncryptedFilename(it->first, pt.m_password, pt.m_encNames, pt.m_encNamesNew, pt.m_use7Z, pt.m_useGpg)));
-                        std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                        std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, GetEncryptedFilename(it->first, pt.m_password, pt.m_encNames, pt.m_encNamesNew, pt.m_use7Z, pt.m_useGpg));
+                        std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                         if (!DecryptFile(origPath, cryptPath, pt.m_password, cryptIt->second, pt.m_useGpg))
                             retVal |= ErrorCrypt;
                     }
@@ -769,8 +781,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
                     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": file %s is newer than its encrypted partner\n"), it->first.c_str());
                     if (bCopyOnly)
                     {
-                        std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, it->first));
-                        std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                        std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
+                        std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                         CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), origPath.c_str(), cryptPath.c_str());
                         bool bCopyFileResult = CopyFile(origPath.c_str(), cryptPath.c_str(), FALSE);
                         if (!bCopyFileResult)
@@ -805,7 +817,7 @@ int CFolderSync::SyncFolder(const PairData& pt)
                 {
                     if (pt.m_ResetOriginalArchAttr)
                     {
-                        std::wstring origPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                        std::wstring origPath = CPathUtils::Append(pt.m_origPath, it->first);
 
                         // Clear archive attibute
                         AdjustFileAttributes(origPath.c_str(), FILE_ATTRIBUTE_ARCHIVE, 0);
@@ -851,26 +863,17 @@ int CFolderSync::SyncFolder(const PairData& pt)
                     // remove the encrypted file
                     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": counterpart of file %s does not exist in src folder, delete file\n"), it->first.c_str());
                     CCircularLog::Instance()(_T("INFO:    counterpart of file %s does not exist in src folder, delete file"), it->first.c_str());
-                    SHFILEOPSTRUCT fop  = {nullptr};
-                    fop.wFunc           = FO_DELETE;
-                    fop.fFlags          = FOF_ALLOWUNDO | FOF_FILESONLY | FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOF_SILENT | FOF_NORECURSION;
-                    std::wstring crypt  = CPathUtils::Append(pt.m_cryptPath, it->second.fileRelPath);
-                    auto         delBuf = std::make_unique<wchar_t[]>(crypt.size() + 2);
-                    wcscpy_s(delBuf.get(), crypt.size() + 2, crypt.c_str());
-                    delBuf[crypt.size()]     = 0;
-                    delBuf[crypt.size() + 1] = 0;
-                    fop.pFrom                = delBuf.get();
+                    std::wstring crypt = CPathUtils::Append(pt.m_cryptPath, it->second.fileRelPath);
                     {
                         CAutoWriteLock nlocker(m_notingGuard);
                         m_notifyIgnores.insert(crypt);
                     }
-                    if (SHFileOperation(&fop))
+                    if (!DeletePathToTrash(crypt))
                     {
                         // could not delete file to the trashbin, so delete it directly
-                        DeleteFile(it->first.c_str());
+                        DeleteFile(crypt.c_str());
                     }
                 }
-
                 else
                 {
                     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": counterpart of file %s does not exist in src folder and sync deleted not set, skipping delete file\n"), it->first.c_str());
@@ -879,8 +882,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
             }
             else if (bCopyOnly && (origFileList.empty() || (pt.m_syncDir == BothWays) || (pt.m_syncDir == DstToSrc)))
             {
-                std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, it->first));
-                std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
+                std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                 CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), cryptPath.c_str(), origPath.c_str());
                 // copy the file
                 if (!CopyFile(cryptPath.c_str(), origPath.c_str(), FALSE))
@@ -906,8 +909,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
             {
                 // decrypt the file
                 CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": decrypt file %s to %s\n"), it->first.c_str(), pt.m_origPath.c_str());
-                std::wstring cryptPath = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_cryptPath, it->second.fileRelPath));
-                std::wstring origPath  = CPathUtils::AdjustForMaxPath(CPathUtils::Append(pt.m_origPath, it->first));
+                std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->second.fileRelPath);
+                std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                 if (!DecryptFile(origPath, cryptPath, pt.m_password, it->second, pt.m_useGpg))
                 {
                     retVal |= ErrorCrypt;
@@ -936,7 +939,6 @@ std::map<std::wstring, FileData, ci_lessW> CFolderSync::GetFileList(bool orig, c
     std::wstring enumpath = path;
     if ((enumpath.size() == 2) && (enumpath[1] == ':'))
         enumpath += L"\\";
-    enumpath = CPathUtils::AdjustForMaxPath(enumpath);
     CDirFileEnum                               enumerator(enumpath);
 
     std::map<std::wstring, FileData, ci_lessW> fileList;
@@ -947,6 +949,8 @@ std::map<std::wstring, FileData, ci_lessW> CFolderSync::GetFileList(bool orig, c
     {
         if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
             break;
+        if (!m_bRunning)
+            break;
 
         bRecurse = true;
         if (isDir)
@@ -955,8 +959,6 @@ std::map<std::wstring, FileData, ci_lessW> CFolderSync::GetFileList(bool orig, c
                 bRecurse = false; // don't recurse into ignored folders
             continue;
         }
-        if (!m_bRunning)
-            break;
 
         FileData fd;
 
@@ -1035,8 +1037,14 @@ bool CFolderSync::EncryptFile(const std::wstring& orig, const std::wstring& cryp
         // can be read, we reduce the chances of 7-zip destroying the target file.
         CAutoFile hFile = CreateFile(orig.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (!hFile.IsValid())
+        {
+            _com_error comError(::GetLastError());
+            LPCTSTR    comErrorText = comError.ErrorMessage();
+
+            CCircularLog::Instance()(L"ERROR:   \"%s\" error determining \"%s\"'s file size, encryption aborted.", comErrorText, orig.c_str());
             return false;
-        LARGE_INTEGER fileSize = {0};
+        }
+        LARGE_INTEGER fileSize = {};
         GetFileSizeEx(hFile, &fileSize);
         hFile.CloseHandle();
 
@@ -1100,6 +1108,10 @@ bool CFolderSync::EncryptFile(const std::wstring& orig, const std::wstring& cryp
                 m_failures.erase(orig);
                 return true;
             }
+            _com_error comError(::GetLastError());
+            LPCTSTR    comErrorText = comError.ErrorMessage();
+
+            CCircularLog::Instance()(L"ERROR:   error moving temporary encrypted file \"%s\" to \"%s\" (%s)", encryptTmpFile.c_str(), crypt.c_str(), comErrorText);
             DeleteFile(encryptTmpFile.c_str());
             return false;
         }
@@ -1116,21 +1128,14 @@ bool CFolderSync::EncryptFile(const std::wstring& orig, const std::wstring& cryp
 
     size_t bufLen     = orig.size() + crypt.size() + password.size() + 1000;
     auto   cmdlineBuf = std::make_unique<wchar_t[]>(bufLen);
-    if ((!cryptName.empty()) && (cryptName[0] == '-'))
-        cryptName = L".\\" + cryptName;
 
-    swprintf_s(cmdlineBuf.get(), bufLen, L"\"%s\" --batch --yes -c -a --passphrase \"%s\" -o \"%s\" \"%s\" ", m_gnuPg.c_str(), password.c_str(), cryptName.c_str(), orig.c_str());
+    swprintf_s(cmdlineBuf.get(), bufLen, L"\"%s\" --batch --yes -c -a --passphrase \"%s\" -o \"%s\" \"%s\" ", m_gnuPg.c_str(), password.c_str(), crypt.c_str(), orig.c_str());
 
-    bool bRet = RunGPG(cmdlineBuf.get(), targetFolder);
-    if (!bRet)
     {
-        CPathUtils::CreateRecursiveDirectory(targetFolder);
-        {
-            CAutoWriteLock nLocker(m_notingGuard);
-            m_notifyIgnores.insert(crypt);
-        }
-        bRet = RunGPG(cmdlineBuf.get(), targetFolder);
+        CAutoWriteLock nLocker(m_notingGuard);
+        m_notifyIgnores.insert(crypt);
     }
+    bool bRet = RunGPG(cmdlineBuf.get(), targetFolder);
     if (bRet)
     {
         if (resetArchAttr)
@@ -1204,7 +1209,7 @@ bool CFolderSync::DecryptFile(const std::wstring& orig, const std::wstring& cryp
             // Setting the file last write time is usually not required: 7zip will have set it based on archive content, even
             // for files with read-only attributes (code below logs error msg for those files).
             //
-            // but it is possible that the encrypted file has the last-write-time changed (i.e. different than the source file).
+            // but it is possible that the encrypted file has the last-write-time changed (i.e. different from the source file).
             // so we check here if the file time is correct and if not, try to adjust it.
             int  retry = 5;
             bool bRet  = true;
@@ -1251,16 +1256,11 @@ bool CFolderSync::DecryptFile(const std::wstring& orig, const std::wstring& cryp
     }
 
     swprintf_s(cmdlineBuf.get(), bufLen, L"\"%s\" --yes --batch --passphrase \"%s\" -o \"%s\" \"%s\" ", m_gnuPg.c_str(), password.c_str(), orig.c_str(), crypt.c_str());
-    bool bRet = RunGPG(cmdlineBuf.get(), targetFolder);
-    if (!bRet)
     {
-        CPathUtils::CreateRecursiveDirectory(targetFolder);
-        {
-            CAutoWriteLock nLocker(m_notingGuard);
-            m_notifyIgnores.insert(orig);
-        }
-        bRet = RunGPG(cmdlineBuf.get(), targetFolder);
+        CAutoWriteLock nLocker(m_notingGuard);
+        m_notifyIgnores.insert(orig);
     }
+    bool bRet = RunGPG(cmdlineBuf.get(), targetFolder);
     if (bRet)
     {
         // set the file timestamp
@@ -1307,7 +1307,7 @@ std::wstring CFolderSync::GetDecryptedFilename(const std::wstring& filename, con
     if (!encryptName)
     {
         std::wstring f = filename;
-        std::transform(f.begin(), f.end(), f.begin(), ::towlower);
+        std::ranges::transform(f, f.begin(), ::towlower);
         if (useGpg)
         {
             size_t pos = f.rfind(L".gpg");
@@ -1434,7 +1434,7 @@ std::wstring CFolderSync::GetEncryptedFilename(const std::wstring& filename, con
     if (!encryptName)
     {
         std::wstring f = filename;
-        std::transform(f.begin(), f.end(), f.begin(), ::towlower);
+        std::ranges::transform(f, f.begin(), ::towlower);
 
         if (useGpg)
         {
@@ -1564,7 +1564,8 @@ bool CFolderSync::RunGPG(LPWSTR cmdline, const std::wstring& cwd) const
         return false;
     PROCESS_INFORMATION pi = {nullptr};
 
-    if (CCreateProcessHelper::CreateProcess(m_gnuPg.c_str(), cmdline, cwd.c_str(), &pi, true, BELOW_NORMAL_PRIORITY_CLASS | CREATE_UNICODE_ENVIRONMENT))
+    CPathUtils::CreateRecursiveDirectory(cwd);
+    if (CCreateProcessHelper::CreateProcess(m_gnuPg.c_str(), cmdline, nullptr, &pi, true, BELOW_NORMAL_PRIORITY_CLASS | CREATE_UNICODE_ENVIRONMENT))
     {
         // wait until the process terminates
         DWORD waitRet = 0;
@@ -1592,7 +1593,7 @@ bool CFolderSync::RunGPG(LPWSTR cmdline, const std::wstring& cwd) const
 void CFolderSync::AdjustFileAttributes(const std::wstring& fName, DWORD dwFileAttributesToClear, DWORD dwFileAttributesToSet) const
 {
     // Adjust file attributes on file without impacting file times
-    WIN32_FILE_ATTRIBUTE_DATA fData = {0};
+    WIN32_FILE_ATTRIBUTE_DATA fData = {};
     DWORD                     error = 0;
 
     int                       retry = 5;
@@ -1606,7 +1607,7 @@ void CFolderSync::AdjustFileAttributes(const std::wstring& fName, DWORD dwFileAt
             if (((fData.dwFileAttributes & dwFileAttributesToSet) == dwFileAttributesToSet) && ((fData.dwFileAttributes & dwFileAttributesToClear) == 0))
             {
                 // Attribute already set / cleared as requested
-                CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": Attribute %d already set correctly on file %s \n"), dwFileAttributesToSet, fName.c_str());
+                // Commented out (noisy log enty) CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": Attribute %d already set correctly on file %s \n"), dwFileAttributesToSet, fName.c_str());
                 return;
             }
 
@@ -1625,38 +1626,87 @@ void CFolderSync::AdjustFileAttributes(const std::wstring& fName, DWORD dwFileAt
 
     if (!bRet)
     {
-        CCircularLog::Instance()(_T("INFO:    failed to adjust attributes on %s (error %d)"), fName.c_str(), error);
+        _com_error comError(error);
+        LPCTSTR    comErrorText = comError.ErrorMessage();
+
+        CCircularLog::Instance()(_T("INFO:    failed to adjust attributes on %s (%s)"), fName.c_str(), comErrorText);
         CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": Unable to adjust file attributes on %s, dwFileAttributesToClear=%d, dwFileAttributesToSet=%d \n"), fName.c_str(), dwFileAttributesToClear, dwFileAttributesToSet);
     }
     else
     {
-        bRet            = false;
-        // Use FILE_WRITE_ATTRIBUTES below to prevent sharing violation if working on
-        // file open by another application
-        CAutoFile hFile = CreateFile(fName.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        error           = ::GetLastError();
-        if (hFile.IsValid())
-        {
-            retry = 5;
-            do
-            {
-                if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
-                    break;
-                bRet  = !!SetFileTime(hFile, &fData.ftCreationTime, &fData.ftLastAccessTime, &fData.ftLastWriteTime);
-                error = ::GetLastError();
-                if (!bRet)
-                    Sleep(200);
-            } while (!bRet && (retry-- > 0));
-            hFile.CloseHandle();
-        }
-        if (!bRet)
-        {
-            CCircularLog::Instance()(_T("INFO:    failed to set file time on %s while adjusting its attributes (error %d)"), fName.c_str(), error);
-            CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": Unable to set file time on %s\n"), fName.c_str());
-        }
-        else
-            CCircularLog::Instance()(_T("INFO:    successfully adjusted attribute on %s"), fName.c_str());
+        CCircularLog::Instance()(_T("INFO:    successfully adjusted attribute on %s"), fName.c_str());
     }
+}
+
+bool CFolderSync::DeletePathToTrash(const std::wstring& path)
+{
+    if (path.starts_with(L"\\\\?\\UNC"))
+    {
+        std::wstring newPath = L"\\" + path.substr(7);
+        return DeletePathToTrash(newPath);
+    }
+    if (path.starts_with(L"\\\\?\\"))
+    {
+        std::wstring newPath = path.substr(4);
+        return DeletePathToTrash(newPath);
+    }
+    IFileOperationPtr pfo = nullptr;
+    auto              hr  = pfo.CreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL);
+    if (SUCCEEDED(hr))
+    {
+        DWORD flags = FOF_ALLOWUNDO | FOF_FILESONLY | FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE;
+        pfo->SetOperationFlags(flags);
+        IShellItemPtr psiFrom = nullptr;
+        hr                    = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&psiFrom));
+        if ((hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) || (hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)))
+            return true;
+
+        if (SUCCEEDED(hr))
+            hr = pfo->DeleteItem(psiFrom, nullptr);
+
+        if (SUCCEEDED(hr))
+        {
+            hr = pfo->PerformOperations();
+            if (SUCCEEDED(hr))
+            {
+                BOOL fAnyOperationsAborted = false;
+                pfo->GetAnyOperationsAborted(&fAnyOperationsAborted);
+                if (!fAnyOperationsAborted)
+                    return true;
+            }
+        }
+    }
+    // try the SHFileOperation
+    FILEOP_FLAGS   flags = FOF_ALLOWUNDO | FOF_FILESONLY | FOF_NOCONFIRMATION | FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOF_SILENT;
+    SHFILEOPSTRUCT fop   = {nullptr};
+    fop.wFunc            = FO_DELETE;
+    fop.fFlags           = flags;
+    auto delBuf          = std::make_unique<wchar_t[]>(path.size() + 2);
+    wcscpy_s(delBuf.get(), path.size() + 2, path.c_str());
+    delBuf[path.size()]     = 0;
+    delBuf[path.size() + 1] = 0;
+    fop.pFrom               = delBuf.get();
+    auto ret = ((SHFileOperation(&fop) == 0) && (fop.fAnyOperationsAborted == FALSE));
+    if (!ret)
+    {
+        // delete the file directly
+        ret = DeleteFile(path.c_str());
+        if (!ret)
+        {
+            // in case the path is a directory, delete all files and subdirectories
+            CDirFileEnum enumerator(path);
+            std::wstring filePath;
+            bool         isDir = false;
+            while (enumerator.NextFile(filePath, &isDir, true))
+            {
+                if (isDir)
+                    RemoveDirectory(filePath.c_str());
+                else
+                    DeleteFile(filePath.c_str());
+            }
+        }
+    }
+    return PathFileExists(path.c_str()) == FALSE;
 }
 
 std::map<std::wstring, SyncOp> CFolderSync::GetFailures()

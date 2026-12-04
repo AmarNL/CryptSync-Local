@@ -1,7 +1,7 @@
 // NsisIn.h
 
-#ifndef __ARCHIVE_NSIS_IN_H
-#define __ARCHIVE_NSIS_IN_H
+#ifndef ZIP7_INC_ARCHIVE_NSIS_IN_H
+#define ZIP7_INC_ARCHIVE_NSIS_IN_H
 
 #include "../../../../C/CpuArch.h"
 
@@ -10,6 +10,8 @@
 #include "../../../Common/MyCom.h"
 #include "../../../Common/StringConvert.h"
 #include "../../../Common/UTFConvert.h"
+
+#include "../../Common/StreamUtils.h"
 
 #include "NsisDecode.h"
 
@@ -68,6 +70,7 @@ struct CBlockHeader
 
 struct CItem
 {
+  bool IsEmptyFile;
   bool IsCompressed;
   bool Size_Defined;
   bool CompressedSize_Defined;
@@ -77,7 +80,7 @@ struct CItem
   // bool UseFilter;
   
   UInt32 Attrib;
-  UInt32 Pos;
+  UInt32 Pos;       // = 0, if (IsEmptyFile == true)
   UInt32 Size;
   UInt32 CompressedSize;
   UInt32 EstimatedSize;
@@ -89,7 +92,10 @@ struct CItem
   AString NameA;
   UString NameU;
   
+  bool Is_PatchedUninstaller() const { return PatchSize != 0; }
+  
   CItem():
+      IsEmptyFile(false),
       IsCompressed(true),
       Size_Defined(false),
       CompressedSize_Defined(false),
@@ -159,8 +165,11 @@ public:
   #endif
   CByteBuffer _data;
   CObjectVector<CItem> Items;
+  bool IsArc;
   bool IsUnicode;
   bool Is64Bit;
+  bool CREATEDIR_processing_WasStopped;
+  bool FILENAME_processing_WasStopped;
 private:
   UInt32 _stringsPos;     // relative to _data
   UInt32 NumStringChars;
@@ -211,12 +220,13 @@ private:
   #endif
 
 
+  UInt32 _memUsage_Dirs;
+  UInt32 _memUsage_Files;
+
 public:
   CMyComPtr<IInStream> _stream; // it's limited stream that contains only NSIS archive
   UInt64 StartOffset;           // offset in original stream.
   UInt64 DataStreamOffset;      // = sizeof(FirstHeader) = offset of Header in _stream
-
-  bool IsArc;
 
   CDecoder Decoder;
   CByteBuffer ExeStub;
@@ -316,7 +326,7 @@ private:
   void PrintNumComment(const char *name, UInt32 value);
   void Add_QuStr(const AString &s);
   void SpaceQuStr(const AString &s);
-  bool CompareCommands(const Byte *rawCmds, const Byte *sequence, size_t numCommands);
+  bool CompareCommands(const Byte *rawCmds, const Byte *sequence, size_t numCommands) const;
 
   #endif
 
@@ -324,7 +334,7 @@ private:
   unsigned GetNumSupportedCommands() const;
   #endif
 
-  UInt32 GetCmd(UInt32 a);
+  UInt32 GetCmd(UInt32 a) const;
   void FindBadCmd(const CBlockHeader &bh, const Byte *);
   void DetectNsisType(const CBlockHeader &bh, const Byte *);
 
@@ -354,7 +364,7 @@ public:
 
   HRESULT SeekTo(UInt64 pos)
   {
-    return _stream->Seek(pos, STREAM_SEEK_SET, NULL);
+    return InStream_SeekSet(_stream, pos);
   }
 
   HRESULT SeekTo_DataStreamOffset()
@@ -410,7 +420,7 @@ public:
         s = MultiByteToUnicodeString(APrefixes[item.Prefix]);
       if (s.Len() > 0)
         if (s.Back() != L'\\')
-          s += '\\';
+          s.Add_Char('\\');
     }
 
     if (IsUnicode)
@@ -433,7 +443,7 @@ public:
       if (s[0] == L'\\')
         s.DeleteFrontal(1);
     }
-    if (item.IsUninstaller && ExeStub.Size() == 0)
+    if (item.Is_PatchedUninstaller() && ExeStub.Size() == 0)
       s += ".nsis";
     return s;
   }

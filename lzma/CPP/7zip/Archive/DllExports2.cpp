@@ -3,10 +3,9 @@
 #include "StdAfx.h"
 
 #include "../../Common/MyWindows.h"
-
 #include "../../Common/MyInitGuid.h"
 
-#if defined(_7ZIP_LARGE_PAGES)
+#if defined(Z7_LARGE_PAGES)
 #include "../../../C/Alloc.h"
 #endif
 
@@ -29,7 +28,7 @@
 #define NT_CHECK_FAIL_ACTION return FALSE;
 #endif
 
-HINSTANCE g_hInstance;
+// static HINSTANCE g_hInstance;
 
 extern "C"
 BOOL WINAPI DllMain(
@@ -47,13 +46,13 @@ BOOL WINAPI DllMain(
   #else
   HINSTANCE
   #endif
-  hInstance, DWORD dwReason, LPVOID /*lpReserved*/)
+  /* hInstance */, DWORD dwReason, LPVOID /*lpReserved*/)
 {
   if (dwReason == DLL_PROCESS_ATTACH)
   {
     // OutputDebugStringA("7z.dll DLL_PROCESS_ATTACH");
-    g_hInstance = (HINSTANCE)hInstance;
-    NT_CHECK;
+    // g_hInstance = (HINSTANCE)hInstance;
+    NT_CHECK
   }
   /*
   if (dwReason == DLL_PROCESS_DETACH)
@@ -80,7 +79,7 @@ static __attribute__((constructor)) void Init_ForceToUTF8()
 #endif // _WIN32
 
 
-DEFINE_GUID(CLSID_CArchiveHandler,
+Z7_DEFINE_GUID(CLSID_CArchiveHandler,
     k_7zip_GUID_Data1,
     k_7zip_GUID_Data2,
     k_7zip_GUID_Data3_Common,
@@ -94,7 +93,7 @@ STDAPI CreateObject(const GUID *clsid, const GUID *iid, void **outObject);
 STDAPI CreateObject(const GUID *clsid, const GUID *iid, void **outObject)
 {
   // COM_TRY_BEGIN
-  *outObject = 0;
+  *outObject = NULL;
   if (*iid == IID_ICompressCoder ||
       *iid == IID_ICompressCoder2 ||
       *iid == IID_ICompressFilter)
@@ -105,15 +104,25 @@ STDAPI CreateObject(const GUID *clsid, const GUID *iid, void **outObject)
   // COM_TRY_END
 }
 
+STDAPI SetLargePageMode2(UInt32 flags, size_t pageSize, size_t threshold);
+STDAPI SetLargePageMode2(UInt32 flags, size_t pageSize, size_t threshold)
+{
+  #ifdef Z7_LARGE_PAGES
+  if (pageSize & (pageSize - 1))
+    return E_INVALIDARG;
+  z7_LargePage_Set(flags, pageSize, threshold);
+  #else
+  UNUSED_VAR(flags)
+  UNUSED_VAR(pageSize)
+  UNUSED_VAR(threshold)
+  #endif
+  return S_OK;
+}
+
 STDAPI SetLargePageMode();
 STDAPI SetLargePageMode()
 {
-  #if defined(_7ZIP_LARGE_PAGES)
-  #ifdef _WIN32
-  SetLargePageSize();
-  #endif
-  #endif
-  return S_OK;
+  return SetLargePageMode2(0, 0, 0); // default values
 }
 
 extern bool g_CaseSensitive;
@@ -125,7 +134,25 @@ STDAPI SetCaseSensitive(Int32 caseSensitive)
   return S_OK;
 }
 
-#ifdef EXTERNAL_CODECS
+/*
+UInt32 g_ClientVersion;
+STDAPI SetClientVersion(UInt32 version);
+STDAPI SetClientVersion(UInt32 version)
+{
+  g_ClientVersion = version;
+  return S_OK;
+}
+*/
+
+/*
+STDAPI SetProperty(Int32 id, const PROPVARIANT *value);
+STDAPI SetProperty(Int32 id, const PROPVARIANT *value)
+{
+  return S_OK;
+}
+*/
+
+#ifdef Z7_EXTERNAL_CODECS
 
 CExternalCodecs g_ExternalCodecs;
 

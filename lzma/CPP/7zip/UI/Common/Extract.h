@@ -1,7 +1,7 @@
 // Extract.h
 
-#ifndef __EXTRACT_H
-#define __EXTRACT_H
+#ifndef ZIP7_INC_EXTRACT_H
+#define ZIP7_INC_EXTRACT_H
 
 #include "../../../Windows/FileFind.h"
 
@@ -14,6 +14,15 @@
 
 #include "../Common/LoadCodecs.h"
 
+namespace NExtractOutDirMode {
+enum EEnum
+{
+  k_Direct = 0,
+  k_AddArcName,
+  k_ReplaceAsterisk
+};
+}
+
 struct CExtractOptionsBase
 {
   CBoolPair ElimDup;
@@ -25,9 +34,12 @@ struct CExtractOptionsBase
   bool OverwriteMode_Force;
   NExtract::NPathMode::EEnum PathMode;
   NExtract::NOverwriteMode::EEnum OverwriteMode;
-  
-  FString OutputDir;
+  NExtract::NZoneIdMode::EEnum ZoneMode;
+  NExtractOutDirMode::EEnum OutDirMode;
+
   CExtractNtOptions NtOptions;
+  
+  FString OutputDir; // normalized : with path separator at the end
   UString HashDir;
 
   CExtractOptionsBase():
@@ -36,7 +48,9 @@ struct CExtractOptionsBase
       PathMode_Force(false),
       OverwriteMode_Force(false),
       PathMode(NExtract::NPathMode::kFullPaths),
-      OverwriteMode(NExtract::NOverwriteMode::kAsk)
+      OverwriteMode(NExtract::NOverwriteMode::kAsk),
+      ZoneMode(NExtract::NZoneIdMode::kNone),
+      OutDirMode(NExtractOutDirMode::k_ReplaceAsterisk)
       {}
 };
 
@@ -50,12 +64,12 @@ struct CExtractOptions: public CExtractOptionsBase
   // bool ShowDialog;
   // bool PasswordEnabled;
   // UString Password;
-  #ifndef _SFX
+  #ifndef Z7_SFX
   CObjectVector<CProperty> Properties;
   #endif
 
   /*
-  #ifdef EXTERNAL_CODECS
+  #ifdef Z7_EXTERNAL_CODECS
   CCodecs *Codecs;
   #endif
   */
@@ -94,7 +108,8 @@ HRESULT Extract(
     const CExtractOptions &options,
     IOpenCallbackUI *openCallback,
     IExtractCallbackUI *extractCallback,
-    #ifndef _SFX
+    IFolderArchiveExtractCallback *faeCallback,
+    #ifndef Z7_SFX
     IHashCalc *hash,
     #endif
     UString &errorMessage,
