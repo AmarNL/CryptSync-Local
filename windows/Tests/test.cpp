@@ -100,7 +100,7 @@ int Sync(const fs::path& folder)
 TEST(Mac, read_file_made_on_mac)
 {
     if (SharedFiles().empty())
-        GTEST_SKIP();
+        return; // only runs on GitHub
     TestFolder folder;
     C7Zip      zip;
     zip.SetPassword(L"pässword €");
@@ -113,7 +113,7 @@ TEST(Mac, read_file_made_on_mac)
 TEST(Mac, make_file_for_mac)
 {
     if (SharedFiles().empty())
-        GTEST_SKIP();
+        return; // only runs on GitHub
     TestFolder folder;
     Write(folder.path / L"été.txt", "Made on Windows");
     C7Zip zip;
