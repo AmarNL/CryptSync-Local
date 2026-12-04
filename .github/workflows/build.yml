@@ -92,8 +92,6 @@ jobs:
         path: shared/test-files
 
     - name: Test and build
-      env:
-        TEST_FILES: ${{ github.workspace }}/shared/test-files
       run: macos/build.sh
 
     - uses: actions/upload-artifact@v7
@@ -101,3 +99,30 @@ jobs:
         name: CryptSync-Mac
         path: releases/macos/*.pkg
         if-no-files-found: error
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { machine: ubuntu-22.04, name: CryptSync-Linux }
+          - { machine: ubuntu-22.04-arm, name: CryptSync-Linux-ARM }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@v7
+
+    # An older Ubuntu, so the program also runs on Linux systems that aren't the newest.
+    - name: Test and build
+      run: docker run --rm -v "$PWD:/project" swift:6.2-jammy bash -c "apt-get update -q >/dev/null && apt-get install -yq make >/dev/null && /project/linux/build.sh"
+
+    - name: Install and try it
+      run: linux/test-install.sh
+
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: ${{ matrix.name }}
+        path: |
+          releases/linux
+          pictures

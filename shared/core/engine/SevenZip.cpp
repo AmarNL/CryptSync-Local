@@ -1,21 +1,22 @@
 // Based on the example client in 7-Zip (CPP/7zip/UI/Client7z/Client7z.cpp).
 #include "StdAfx.h"
 
-#include "../../shared/lzma/CPP/Common/MyWindows.h"
-#include "../../shared/lzma/CPP/Common/MyInitGuid.h"
-#include "../../shared/lzma/CPP/Common/MyCom.h"
-#include "../../shared/lzma/CPP/Common/MyString.h"
-#include "../../shared/lzma/CPP/Windows/PropVariant.h"
-#include "../../shared/lzma/CPP/Windows/PropVariantConv.h"
-#include "../../shared/lzma/CPP/Windows/TimeUtils.h"
-#include "../../shared/lzma/CPP/7zip/Common/FileStreams.h"
-#include "../../shared/lzma/CPP/7zip/Archive/IArchive.h"
-#include "../../shared/lzma/CPP/7zip/ICoder.h"
-#include "../../shared/lzma/CPP/7zip/IPassword.h"
+#include "../../lzma/CPP/Common/MyWindows.h"
+#include "../../lzma/CPP/Common/MyInitGuid.h"
+#include "../../lzma/CPP/Common/MyCom.h"
+#include "../../lzma/CPP/Common/MyString.h"
+#include "../../lzma/CPP/Windows/PropVariant.h"
+#include "../../lzma/CPP/Windows/PropVariantConv.h"
+#include "../../lzma/CPP/Windows/TimeUtils.h"
+#include "../../lzma/CPP/7zip/Common/FileStreams.h"
+#include "../../lzma/CPP/7zip/Archive/IArchive.h"
+#include "../../lzma/CPP/7zip/ICoder.h"
+#include "../../lzma/CPP/7zip/IPassword.h"
 
 #include <atomic>
 #include <sys/stat.h>
 
+#include "../../lzma/C/Md5.h"
 #include "SevenZip.h"
 
 using namespace NWindows;
@@ -27,6 +28,14 @@ Z7_DEFINE_GUID(CLSID_7z, 0x23170F69, 0x40C1, 0x278A, 0x10, 0x00, 0x00, 0x01, 0x1
 static std::atomic<bool> g_stopped{false};
 void SevenZipSetStopped(bool stopped) { g_stopped = stopped; }
 static HRESULT KeepGoing() { return g_stopped ? E_ABORT : S_OK; }
+
+void SevenZipMD5(const uint8_t *data, size_t size, uint8_t result[16])
+{
+    CMd5 md5;
+    Md5_Init(&md5);
+    Md5_Update(&md5, data, size);
+    Md5_Final(&md5, result);
+}
 
 /// Keeps every UTF-16 unit as it is, so passwords and names give the same bytes as on Windows.
 static UString Text(const uint16_t *s)
@@ -118,7 +127,11 @@ SevenZipResult SevenZipEncrypt(const char *file, const char *archive, const uint
     item->Name = Text(name);
     item->Password = Text(password);
     item->Size = (UInt64)info.st_size;
+#ifdef __APPLE__
     item->Modified = info.st_mtimespec;
+#else
+    item->Modified = info.st_mtim;
+#endif
     item->File = inRef;
 
     const HRESULT result = writer->UpdateItems(outRef, 1, item);

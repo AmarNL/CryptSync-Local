@@ -1,0 +1,4 @@
+module SevenZip {
+    header "SevenZip.h"
+    export *
+}

@@ -1,4 +1,5 @@
 import Foundation
+import SevenZip
 
 var failed = 0, passed = 0
 func check(_ name: String, _ ok: Bool) { if ok { passed += 1 } else { failed += 1; print("FAILED: \(name)") } }
@@ -23,6 +24,12 @@ check("name can't leave the folder", names(.hidden).decrypted(names(.hidden).enc
 
 check("patterns", Patterns("*.log|build").matches("x/BUILD/y.txt") && Patterns("*.log").matches("a/b.LOG") && !Patterns("*.log").matches("a.txt") && !Patterns("").matches("a"))
 check("always skipped", Patterns.always.matches("a/.DS_Store") && Patterns.always.matches("~$letter.docx") && !Patterns.always.matches("a/b.txt"))
+
+var edited = Pair()
+check("editing keeps the id", edited.replacing(edited, samePassword: true).id == edited.id)
+check("new password starts fresh", edited.replacing(edited, samePassword: false).id != edited.id)
+let before = edited; edited.names = .visible
+check("new names start fresh", edited.replacing(before, samePassword: true).id != edited.id)
 
 // Deletions only when we know the file existed on both sides.
 let old = Stamp(time: 100, size: 1), new = Stamp(time: 200, size: 2), known = Record(plain: old, encrypted: old)
@@ -113,15 +120,17 @@ try! big.write(to: root.appendingPathComponent("one/big.bin"))
 _ = run(sync()); _ = run(sync("two"))
 check("large file", (try? Data(contentsOf: root.appendingPathComponent("two/big.bin"))) == big)
 
-// `tests make <folder>` writes a file for the Windows tests, `tests read <folder>` reads one that Windows made.
+// `tests make <folder>` writes a file for the Windows tests, `tests read <folder>` reads the ones made on Windows and a Mac.
 if CommandLine.arguments.count == 3 {
     let folder = URL(fileURLWithPath: CommandLine.arguments[2]), password = Array("pässword €".utf16) + [0]
     if CommandLine.arguments[1] == "make" {
         let source = root.appendingPathComponent("source"); try! Data("Made on a Mac".utf8).write(to: source)
         check("make", SevenZipEncrypt(source.path, folder.appendingPathComponent("made-on-mac.cryptsync").path, Array("été.txt".utf16) + [0], password, true) == kSevenZipOK)
     } else {
-        let out = root.appendingPathComponent("out")
-        check("read Windows file", SevenZipDecrypt(folder.appendingPathComponent("made-on-windows.cryptsync").path, out.path, password) == kSevenZipOK && text("out") == "Made on Windows")
+        for (file, expected) in [("made-on-windows", "Made on Windows"), ("made-on-mac", "Made on a Mac")] {
+            let out = root.appendingPathComponent(file)
+            check("read \(file)", SevenZipDecrypt(folder.appendingPathComponent(file + ".cryptsync").path, out.path, password) == kSevenZipOK && text(file) == expected)
+        }
     }
 }
 print("\(passed) checks passed, \(failed) failed")

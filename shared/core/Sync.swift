@@ -1,4 +1,5 @@
 import Foundation
+import SevenZip
 
 struct SyncError: LocalizedError {
     let errorDescription: String?
@@ -18,7 +19,7 @@ final class Sync {
     var isStopped: () -> Bool = { false }
 
     init(pair: Pair, password: String, stateFile: URL,
-         trash: @escaping (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
+         trash: @escaping (URL) throws -> Void = moveToTrash) {
         self.pair = pair
         self.password = password.precomposedStringWithCanonicalMapping
         self.stateFile = stateFile
@@ -82,7 +83,7 @@ final class Sync {
         var ignored = Result()
         let existing = try list(encryptedRoot, &ignored) { $0.lowercased().hasSuffix("." + self.pair.fileExtension) ? ($0, false) : nil }
         guard let smallest = existing.values.min(by: { $0.stamp.size < $1.stamp.size }) else { return true }
-        let folder = try temporaryFolder(for: files.temporaryDirectory)
+        let folder = try temporaryFolder(for: files.temporaryDirectory.appendingPathComponent("check"))
         defer { try? files.removeItem(at: folder) }
         let code = SevenZipDecrypt(encryptedRoot.appendingPathComponent(smallest.path).path, folder.appendingPathComponent("check").path, utf16(password))
         return code == kSevenZipOK && names.decrypted(smallest.path) != nil
@@ -92,29 +93,38 @@ final class Sync {
 
     /// Keys are lowercase, because neither Macs nor Windows tell `A.txt` and `a.txt` apart.
     private func list(_ root: URL, _ result: inout Result, _ name: (String) -> (String, Bool)?) throws -> [String: Found] {
-        var isFolder: ObjCBool = false
-        guard files.fileExists(atPath: root.path, isDirectory: &isFolder), isFolder.boolValue else { throw SyncError("The folder \(root.path) can't be found.") }
-        var problem: Error?
-        let keys: [URLResourceKey] = [.isRegularFileKey]
-        guard let all = files.enumerator(at: root, includingPropertiesForKeys: keys, options: [.producesRelativePathURLs], errorHandler: { problem = $1; return false })
-        else { throw SyncError("The folder \(root.path) can't be read.") }
         var found: [String: Found] = [:]
-        for case let url as URL in all {
-            guard try url.resourceValues(forKeys: Set(keys)).isRegularFile == true, let (real, copyOnly) = name(url.relativePath) else { continue }
-            let file = Found(path: url.relativePath, stamp: try stamp(url), copyOnly: copyOnly)
-            if let other = found[real.lowercased()] {
-                result.problems.append("\(file.path): skipped, because it has the same name as \(other.path)")
-            } else { found[real.lowercased()] = file }
+        // Any error stops the whole sync. Otherwise files in a folder we couldn't read would look deleted.
+        func look(in folder: String) throws {
+            for entry in try files.contentsOfDirectory(atPath: root.path + "/" + folder).sorted() {
+                let path = folder + entry
+                var info = stat()
+                guard lstat(root.path + "/" + path, &info) == 0 else { throw SyncError("\(path) can't be read") }
+                switch info.st_mode & S_IFMT {
+                case S_IFDIR: if !Patterns.always.matches(path) { try look(in: path + "/") }
+                case S_IFREG:
+                    guard let (real, copyOnly) = name(path) else { continue }
+                    let file = Found(path: path, stamp: try stamp(root.appendingPathComponent(path)), copyOnly: copyOnly)
+                    if let other = found[real.lowercased()] {
+                        result.problems.append("\(path): skipped, because it has the same name as \(other.path)")
+                    } else { found[real.lowercased()] = file }
+                default: continue   // links and devices
+                }
+            }
         }
-        // Without this, files in a folder we couldn't read would look deleted.
-        if let problem { throw SyncError("The folder \(root.path) can't be read completely: \(problem.localizedDescription)") }
+        do { try look(in: "") } catch { throw SyncError("The folder \(root.path) can't be read completely: \(error.localizedDescription)") }
         return found
     }
 
     private func stamp(_ url: URL) throws -> Stamp {
         var info = stat()
         guard stat(url.path, &info) == 0 else { throw CocoaError(.fileNoSuchFile) }
-        return Stamp(time: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec / 1000) / 1e6, size: info.st_size)
+        #if os(Linux)
+        let time = info.st_mtim
+        #else
+        let time = info.st_mtimespec
+        #endif
+        return Stamp(time: Double(time.tv_sec) + Double(time.tv_nsec / 1000) / 1e6, size: Int64(info.st_size))
     }
 
     private func real(_ file: Found) -> String { file.copyOnly ? file.path : names.decrypted(file.path) ?? file.path }
@@ -142,7 +152,7 @@ final class Sync {
         let target = encryptedRoot.appendingPathComponent(old?.path ?? (file.copyOnly ? file.path : names.encrypted(file.path)))
         return try replace(target, old, keepOld) { new in
             if old?.copyOnly ?? file.copyOnly { try files.copyItem(at: source, to: new) } else {
-                let name = (file.path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping
+                let name = source.lastPathComponent.precomposedStringWithCanonicalMapping
                 try check(SevenZipEncrypt(source.path, new.path, utf16(name), utf16(password), file.stamp.size <= 100 << 20))
             }
             guard try stamp(source) == file.stamp else { throw SyncError("changed while it was being encrypted, so it will be tried again") }
@@ -173,7 +183,7 @@ final class Sync {
             if keepOld { try trash(target) }
         }
         if old != nil && !keepOld {
-            _ = try files.replaceItemAt(target, withItemAt: new)
+            try swapFile(target, for: new)
             try setTime(time, target)
         } else { try files.moveItem(at: new, to: target) }   // fails if a file has appeared there meanwhile
         return try record(try stamp(target))
@@ -185,13 +195,9 @@ final class Sync {
         try trash(url)
     }
 
-    private func temporaryFolder(for target: URL) throws -> URL {
-        try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true)
-    }
-
     private func setTime(_ time: Double, _ url: URL) throws {
         let whole = floor(time), micro = ((time - whole) * 1e6).rounded()
-        let value = timeval(tv_sec: Int(whole), tv_usec: Int32(min(micro, 999_999)))
+        let value = timeval(tv_sec: Int(whole), tv_usec: suseconds_t(min(micro, 999_999)))
         guard utimes(url.path, [value, value]) == 0 else { throw SyncError("its date couldn't be set") }
     }
 

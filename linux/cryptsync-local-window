@@ -1,0 +1,209 @@
+#!/usr/bin/python3
+"""The window of CryptSync Local. All real work is done by the cryptsync-local program."""
+import json
+import os
+import subprocess
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gio, GLib, Gtk, Pango
+
+PROGRAM = "/usr/bin/cryptsync-local"
+NAMES = [("hidden", "Hidden"), ("hiddenShort", "Hidden, short"), ("visible", "Visible")]
+TYPES = [("cryptsync", ".cryptsync"), ("7z", ".7z")]
+DIRECTIONS = [("both", "Both ways"), ("toEncrypted", "Only to the encrypted folder"), ("toPlain", "Only to your folder")]
+ARROWS = {"both": "↔", "toEncrypted": "→", "toPlain": "←"}
+
+
+def program(*arguments, text=None):
+    return subprocess.run([PROGRAM, *arguments], input=text, capture_output=True, text=True)
+
+
+def start(*arguments):
+    """Runs in the background, also after this window is closed."""
+    subprocess.Popen([PROGRAM, *arguments], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def label(text, **settings):
+    return Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, **settings)
+
+
+def button(text, action):
+    result = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
+    result.connect("clicked", lambda _: action())
+    return result
+
+
+def choice(options, value):
+    result = Gtk.ComboBoxText()
+    for key, text in options:
+        result.append(key, text)
+    result.set_active_id(value)
+    return result
+
+
+def ask(window, title, text, yes):
+    dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION, text=title, secondary_text=text)
+    dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, yes, Gtk.ResponseType.OK)
+    answer = dialog.run()
+    dialog.destroy()
+    return answer == Gtk.ResponseType.OK
+
+
+class Editor(Gtk.Dialog):
+    def __init__(self, window, pair, is_new):
+        super().__init__(title="Add Folder" if is_new else "Edit Folder", transient_for=window, modal=True, resizable=False)
+        self.pair, self.is_new = pair, is_new
+        self.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Add" if is_new else "Save", Gtk.ResponseType.OK)
+        self.set_default_response(Gtk.ResponseType.OK)
+        self.grid = Gtk.Grid(row_spacing=8, column_spacing=12, margin=16)
+        self.plain = self.folder("plain")
+        self.encrypted = self.folder("encrypted")
+        self.password = Gtk.Entry(visibility=False, activates_default=True, placeholder_text="" if is_new else "Not changed")
+        self.direction = choice(DIRECTIONS, pair["direction"])
+        self.deletions = Gtk.CheckButton(label="When a file is deleted, also move its copy to the Trash", active=pair["syncDeletions"])
+        self.names = choice(NAMES, pair["names"])
+        self.type = choice(TYPES, pair["fileExtension"])
+        self.ignore = Gtk.Entry(text=pair["ignore"], placeholder_text="*.log|build")
+        self.copy = Gtk.Entry(text=pair["copyOnly"], placeholder_text="*.public")
+        rows = [("Your folder", self.plain), ("Encrypted folder", self.encrypted), ("Password", self.password), ("Sync", self.direction), ("", self.deletions),
+                ("File names", self.names), ("File type", self.type), ("Skip", self.ignore), ("Don't encrypt", self.copy)]
+        for i, (text, widget) in enumerate(rows):
+            name = Gtk.Label(label=text, xalign=1)
+            name.set_mnemonic_widget(widget)
+            self.grid.attach(name, 0, i, 1, 1)
+            widget.set_hexpand(True)
+            self.grid.attach(widget, 1, i, 1, 1)
+        note = label("Without the password nobody can open the encrypted files, including you. If you also use CryptSync on Windows or a Mac, "
+                     "choose the same password, file names and file type there.", max_width_chars=60)
+        self.problem = label("", max_width_chars=60)
+        self.grid.attach(note, 0, len(rows), 2, 1)
+        self.grid.attach(self.problem, 0, len(rows) + 1, 2, 1)
+        self.get_content_area().add(self.grid)
+        self.show_all()
+
+    def folder(self, key):
+        result = Gtk.FileChooserButton(title="Choose a folder", action=Gtk.FileChooserAction.SELECT_FOLDER)
+        if self.pair[key]:
+            result.set_filename(self.pair[key])
+        return result
+
+    def save(self):
+        pair = dict(self.pair, plain=self.plain.get_filename() or self.pair["plain"], encrypted=self.encrypted.get_filename() or self.pair["encrypted"],
+                    direction=self.direction.get_active_id(), syncDeletions=self.deletions.get_active(), names=self.names.get_active_id(),
+                    fileExtension=self.type.get_active_id(), ignore=self.ignore.get_text(), copyOnly=self.copy.get_text())
+        result = program("store", text=json.dumps({"pair": pair, "password": self.password.get_text() or None}))
+        self.problem.set_text(result.stderr.strip())
+        return result.returncode == 0
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="CryptSync Local", default_width=720, default_height=460, icon_name="cryptsync-local")
+        self.shown = None
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.list.set_placeholder(self.welcome())
+        self.activity = Gtk.TextView(editable=False, cursor_visible=False, left_margin=8, top_margin=8, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        tabs = Gtk.Notebook(margin=12)
+        for text, widget in [("Folders", self.list), ("Activity", self.activity)]:
+            scroller = Gtk.ScrolledWindow(expand=True)
+            scroller.add(widget)
+            tabs.append_page(scroller, Gtk.Label(label=text))
+        bar = Gtk.Box(spacing=8, margin=12, margin_top=0)
+        bar.pack_start(button("Add Folder…", lambda: self.edit(None)), False, False, 0)
+        bar.pack_end(button("Sync Now", lambda: start("sync")), False, False, 0)
+        bar.pack_end(button("About", self.about), False, False, 0)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add(tabs)
+        box.add(bar)
+        self.add(box)
+        self.refresh()
+        if self.state["pairs"]:
+            start("run")
+        GLib.timeout_add_seconds(2, self.refresh)
+        self.show_all()
+
+    def welcome(self):
+        result = Gtk.Label(label="No folders yet\n\nChoose a folder you work in and a folder for its encrypted copy,\nsuch as one in your cloud storage.",
+                           justify=Gtk.Justification.CENTER, margin=40)
+        result.show()
+        return result
+
+    def refresh(self):
+        result = program("overview")
+        if result.returncode != 0:
+            self.activity.get_buffer().set_text(result.stderr)
+            self.state = getattr(self, "state", {"pairs": []})
+            return True
+        if result.stdout != self.shown:
+            # The id of an empty new folder is different every time, so leave it out when looking for changes.
+            self.state = json.loads(result.stdout)
+            visible = json.dumps([self.state["pairs"], self.state["report"]], sort_keys=True)
+            if visible != self.shown:
+                self.shown = visible
+                self.list.foreach(self.list.remove)
+                for pair in self.state["pairs"]:
+                    self.list.add(self.row(pair))
+                self.list.show_all()
+                self.activity.get_buffer().set_text("\n".join(self.state["report"]["activity"]) or "Nothing has been synced yet.")
+        return True
+
+    def row(self, pair):
+        status = self.state["report"]["status"].get(pair["id"], {"text": "Waiting", "isProblem": False, "canForce": False})
+        box = Gtk.Box(spacing=8, margin=8)
+        on = Gtk.CheckButton(active=pair["enabled"], tooltip_text="Sync this folder")
+        on.get_accessible().set_name("Sync this folder")
+        on.connect("toggled", lambda b: self.switch(pair, b.get_active()))
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        text.add(label(f'{os.path.basename(pair["plain"])} {ARROWS[pair["direction"]]} {os.path.basename(pair["encrypted"])}', tooltip_text=f'{pair["plain"]}\n{pair["encrypted"]}'))
+        state = label(("⚠ " if status["isProblem"] else "") + status["text"] if pair["enabled"] else "Off")
+        state.get_style_context().add_class("dim-label")
+        text.add(state)
+        box.add(on)
+        box.pack_start(text, True, True, 0)
+        if status["canForce"]:
+            box.add(button("Review…", lambda: self.force(pair, status["text"])))
+        box.add(button("Edit…", lambda: self.edit(pair)))
+        box.add(button("Remove…", lambda: self.remove_pair(pair)))
+        return box
+
+    def switch(self, pair, on):
+        program("store", text=json.dumps({"pair": dict(pair, enabled=on), "password": None}))
+        self.refresh()
+
+    def edit(self, pair):
+        dialog = Editor(self, pair or self.state["new"], pair is None)
+        while dialog.run() == Gtk.ResponseType.OK:
+            if dialog.save():
+                start("run")
+                start("sync")
+                break
+        dialog.destroy()
+        self.refresh()
+
+    def remove_pair(self, pair):
+        if ask(self, "Stop syncing this folder?", "Your files stay in both folders. The password is removed from this computer, so make sure you know it.", "Stop Syncing"):
+            program("remove", pair["id"])
+            self.refresh()
+
+    def force(self, pair, text):
+        if ask(self, "Delete the same files from the other folder?", text + "\n\nIf you continue, their copies in the other folder go to the Trash.", "Move to Trash"):
+            start("sync", "--force", pair["id"])
+
+    def about(self):
+        dialog = Gtk.AboutDialog(transient_for=self, modal=True, program_name="CryptSync Local", version="@VERSION@", logo_icon_name="cryptsync-local",
+                                 comments="By Amar Rassam. Based on CryptSync by Stefan Küng, and 7-Zip by Igor Pavlov.",
+                                 license_type=Gtk.License.GPL_3_0, website="https://github.com/AmarNL/CryptSync-Local", website_label="This project")
+        dialog.run()
+        dialog.destroy()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="local.cryptsync", flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+
+App().run()

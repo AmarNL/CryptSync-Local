@@ -1,6 +1,7 @@
 import AppKit
 import Security
 import ServiceManagement
+import SevenZip
 
 /// Passwords are kept in the Mac's Keychain, never in the settings file.
 enum Keychain {
@@ -64,7 +65,7 @@ final class Model: ObservableObject {
 
     /// Calls back with what's wrong, or nil once the folder is saved.
     func save(_ pair: Pair, password: String, _ done: @escaping (String?) -> Void) {
-        if let problem = problem(pair, password) { return done(problem) }
+        if let problem = pair.problem(others: pairs) ?? (password.isEmpty ? "Enter a password." : nil) { return done(problem) }
         queue.async { [self] in
             SevenZipSetStopped(false)   // also check the password while paused
             let fits = Result { try Sync(pair: pair, password: password, stateFile: stateFile(pair.id)).passwordFits() }
@@ -73,32 +74,16 @@ final class Model: ObservableObject {
                 case .failure(let error): done(error.localizedDescription)
                 case .success(false): done("The encrypted folder already has files that can't be opened with this password and these name settings.")
                 case .success(true):
-                    guard Keychain.save(password, pair.id) else { return done("The password couldn't be saved in your Keychain.") }
-                    let old = pairs.first { $0.id == pair.id }
-                    // What we remember about other folders, or other names, says nothing about these.
-                    if let old, old.plain != pair.plain || old.encrypted != pair.encrypted || old.names != pair.names || old.fileExtension != pair.fileExtension {
-                        try? FileManager.default.removeItem(at: stateFile(pair.id))
-                    }
-                    if let i = pairs.firstIndex(where: { $0.id == pair.id }) { pairs[i] = pair } else { pairs.append(pair) }
+                    let i = pairs.firstIndex { $0.id == pair.id }
+                    let new = pair.replacing(i.map { pairs[$0] }, samePassword: Keychain.password(pair.id) == password)
+                    guard Keychain.save(password, new.id) else { return done("The password couldn't be saved in your Keychain.") }
+                    if new.id != pair.id { forget(pair.id) }
+                    if let i { pairs[i] = new } else { pairs.append(new) }
                     store()
                     done(nil)
                 }
             }
         }
-    }
-
-    private func problem(_ pair: Pair, _ password: String) -> String? {
-        if pair.plain.isEmpty || pair.encrypted.isEmpty { return "Choose both folders." }
-        if password.isEmpty { return "Enter a password." }
-        func path(_ text: String) -> String { URL(fileURLWithPath: text).resolvingSymlinksInPath().path.lowercased() + "/" }
-        func overlap(_ a: String, _ b: String) -> Bool { path(a).hasPrefix(path(b)) || path(b).hasPrefix(path(a)) }
-        if overlap(pair.plain, pair.encrypted) { return "One folder can't be inside the other." }
-        for other in pairs where other.id != pair.id {
-            if overlap(pair.encrypted, other.encrypted) || overlap(pair.encrypted, other.plain) || overlap(pair.plain, other.encrypted) {
-                return "These folders overlap with a folder you already added."
-            }
-        }
-        return nil
     }
 
     func remove(_ pair: Pair) {
@@ -109,9 +94,13 @@ final class Model: ObservableObject {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         pairs.removeAll { $0.id == pair.id }
-        Keychain.remove(pair.id)
-        try? FileManager.default.removeItem(at: stateFile(pair.id))
+        forget(pair.id)
         store()
+    }
+
+    private func forget(_ id: UUID) {
+        Keychain.remove(id)
+        try? FileManager.default.removeItem(at: stateFile(id))
     }
 
     func setEnabled(_ on: Bool, _ pair: Pair) {

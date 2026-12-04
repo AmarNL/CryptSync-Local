@@ -8,17 +8,17 @@ mkdir -p "$(dirname "$OUT")"
 BUILD="$(mktemp -d)"   # temporary, so no leftovers stay in the project
 trap 'rm -rf "$BUILD"' EXIT
 
-Engine/build.sh "$BUILD/engine"
-SWIFT="swiftc -target arm64-apple-macos14.0 -import-objc-header Engine/SevenZip.h -Xlinker -force_load -Xlinker $BUILD/engine/libSevenZip.a -lc++"
+CORE=../shared/core
+$CORE/engine/build.sh "$BUILD/engine"
+SWIFT="swiftc -target arm64-apple-macos14.0 -I $CORE/engine -Xlinker -force_load -Xlinker $BUILD/engine/libSevenZip.a -lc++"
 
-$SWIFT Sources/{Names,Rules,Sync}.swift Tests/main.swift -o "$BUILD/tests"
+$SWIFT $CORE/*.swift $CORE/tests/main.swift -o "$BUILD/tests"
 "$BUILD/tests"
-# On GitHub, also open the file that the Windows tests made.
-if [ -n "${TEST_FILES:-}" ]; then "$BUILD/tests" read "$TEST_FILES"; fi
+"$BUILD/tests" read ../shared/test-files   # files made on other systems
 
 APP="$BUILD/root/Applications/CryptSync Local.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-$SWIFT -O -parse-as-library Sources/*.swift -o "$APP/Contents/MacOS/CryptSync Local"
+$SWIFT -O -parse-as-library $CORE/*.swift Sources/*.swift -o "$APP/Contents/MacOS/CryptSync Local"
 cp Info.plist "$APP/Contents/"
 cp Resources/AppIcon.icns ../LICENSE "$APP/Contents/Resources/"
 codesign --force --sign - "$APP"

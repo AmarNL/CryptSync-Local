@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import SevenZip
 
 /// Turns file names into the names used in the encrypted folder, and back. Gives the same names as CryptSync on Windows.
 struct Names {
@@ -13,7 +13,9 @@ struct Names {
         self.style = style
         self.fileExtension = fileExtension
         let bytes = password.precomposedStringWithCanonicalMapping.utf16.flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] }
-        key = Array(Insecure.MD5.hash(data: bytes))
+        var hash = [UInt8](repeating: 0, count: 16)
+        SevenZipMD5(bytes, bytes.count, &hash)
+        key = hash
     }
 
     func encrypted(_ path: String) -> String {

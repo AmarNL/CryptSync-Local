@@ -14,6 +14,28 @@ struct Pair: Codable, Identifiable, Equatable {
     var syncDeletions = true
     var ignore = ""      // patterns such as *.log|build
     var copyOnly = ""    // files that go into the encrypted folder without encryption
+
+    /// The pair to save after editing. With other folders, names or password, what we remember about the files
+    /// is no longer true. A new id makes the sync start fresh, so nothing looks deleted.
+    func replacing(_ old: Pair?, samePassword: Bool) -> Pair {
+        var new = self
+        if let old, !samePassword || plain != old.plain || encrypted != old.encrypted || names != old.names || fileExtension != old.fileExtension { new.id = UUID() }
+        return new
+    }
+
+    /// What's wrong with these folders, or nil.
+    func problem(others: [Pair]) -> String? {
+        if plain.isEmpty || encrypted.isEmpty { return "Choose both folders." }
+        func path(_ text: String) -> String { URL(fileURLWithPath: text).resolvingSymlinksInPath().path.lowercased() + "/" }
+        func overlap(_ a: String, _ b: String) -> Bool { path(a).hasPrefix(path(b)) || path(b).hasPrefix(path(a)) }
+        if overlap(plain, encrypted) { return "One folder can't be inside the other." }
+        for other in others where other.id != id {
+            if overlap(encrypted, other.encrypted) || overlap(encrypted, other.plain) || overlap(plain, other.encrypted) {
+                return "These folders overlap with a folder you already added."
+            }
+        }
+        return nil
+    }
 }
 
 /// What a file looked like. Time is in seconds.
@@ -70,6 +92,6 @@ struct Patterns {
         let candidates = [path] + path.split(separator: "/").map(String.init)
         return patterns.contains { pattern in candidates.contains { fnmatch(pattern, $0, 0) == 0 } }
     }
-    /// The first line is what Windows CryptSync always skips. The second is what macOS makes by itself.
-    static let always = Patterns("*.tmp*|~*.*|thumbs.db|desktop.ini" + "|.ds_store|._*|.trash*|.fseventsd|.spotlight-v100|icon\r|*.sb-*")
+    /// The first line is what Windows CryptSync always skips. The second is what Macs and Linux make by themselves.
+    static let always = Patterns("*.tmp*|~*.*|thumbs.db|desktop.ini" + "|.ds_store|._*|.trash*|.fseventsd|.spotlight-v100|icon\r|*.sb-*|.directory|.fuse_hidden*|lost+found")
 }
