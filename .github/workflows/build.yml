@@ -2,7 +2,6 @@ name: Build
 
 on:
   push:
-    branches: [ main ]
     paths-ignore:
       - "*.md"
   pull_request:
@@ -20,6 +19,8 @@ jobs:
     # The newer Windows machines don't have ATL for this compiler version.
     runs-on: windows-2022
     timeout-minutes: 60
+    env:
+      CL: /MP   # compile several files at once
 
     steps:
     - uses: actions/checkout@v7
@@ -37,12 +38,6 @@ jobs:
     - name: Build x64
       run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=x64
 
-    - name: Build Win32
-      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=Win32
-
-    - name: Build ARM64
-      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=ARM64
-
     - name: Run the tests
       env:
         TEST_FILES: ${{ github.workspace }}/shared/test-files
@@ -51,6 +46,12 @@ jobs:
         if (-not $test) { throw 'Tests.exe was not built' }
         & $test.FullName
         exit $LASTEXITCODE
+
+    - name: Build Win32
+      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=Win32
+
+    - name: Build ARM64
+      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=ARM64
 
     - name: Make the installers
       working-directory: windows/src/Setup
