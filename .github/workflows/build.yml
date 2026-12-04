@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  windows:
     # This machine has Visual Studio 2022 with ATL, which the code needs.
     # The newer Windows machines don't have ATL for this compiler version.
     runs-on: windows-2022
@@ -29,21 +29,23 @@ jobs:
     - uses: microsoft/setup-msbuild@v3
 
     - name: Set the version
-      run: ./tools/set-version.ps1
+      run: ./windows/tools/set-version.ps1
 
     - name: Get the test library
-      run: nuget restore Tests/packages.config -PackagesDirectory packages
+      run: nuget restore windows/Tests/packages.config -PackagesDirectory windows/packages
 
     - name: Build x64
-      run: msbuild CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=x64
+      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=x64
 
     - name: Build Win32
-      run: msbuild CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=Win32
+      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=Win32
 
     - name: Build ARM64
-      run: msbuild CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=ARM64
+      run: msbuild windows/CryptSync.slnx /m /v:minimal /p:Configuration=Release /p:Platform=ARM64
 
     - name: Run the tests
+      env:
+        TEST_FILES: ${{ github.workspace }}/shared/test-files
       run: |
         $test = Get-ChildItem -Recurse -Filter Tests.exe | Where-Object FullName -match '\\x64\\' | Select-Object -First 1
         if (-not $test) { throw 'Tests.exe was not built' }
@@ -51,10 +53,10 @@ jobs:
         exit $LASTEXITCODE
 
     - name: Make the installers
-      working-directory: src/Setup
+      working-directory: windows/src/Setup
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
-        $version = (Get-Content ../../version.txt -Raw).Trim() -replace '\.\d+$'
+        $version = (Get-Content ../../../version.txt -Raw).Trim() -replace '\.\d+$'
         $wix = "${env:WIX}bin"
         foreach ($kind in '', '64', 'ARM64') {
           & "$wix/candle.exe" -nologo -out ../../bin/ "Setup$kind.wxs"
@@ -63,8 +65,38 @@ jobs:
 
     - uses: actions/upload-artifact@v7
       with:
-        name: CryptSync
+        name: CryptSync-Windows
         if-no-files-found: error
         path: |
-          bin/*.msi
-          bin/Release/**/CryptSync*.exe
+          windows/bin/*.msi
+          windows/bin/Release/**/CryptSync*.exe
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: test-files
+        path: shared/test-files
+
+  # Runs after Windows, so it can check that a Mac opens the files Windows made.
+  macos:
+    needs: windows
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/download-artifact@v7
+      with:
+        name: test-files
+        path: shared/test-files
+
+    - name: Test and build
+      env:
+        TEST_FILES: ${{ github.workspace }}/shared/test-files
+      run: macos/build.sh
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: CryptSync-Mac
+        path: releases/macos/*.pkg
+        if-no-files-found: error

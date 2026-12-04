@@ -71,16 +71,16 @@ jobs:
     #    uses a compiled language
 
     - name: Set the version
-      run: ./tools/set-version.ps1
+      run: ./windows/tools/set-version.ps1
 
     - name: Restore NuGet packages
-      run: nuget restore Tests/packages.config -PackagesDirectory packages
+      run: nuget restore windows/Tests/packages.config -PackagesDirectory windows/packages
 
     - name: setup-msbuild
       uses: microsoft/setup-msbuild@v3
       
     - name: Build Solution
-      run: MSBuild.exe CryptSync.slnx /p:Configuration=Debug /p:Platform=x64
+      run: MSBuild.exe windows/CryptSync.slnx /p:Configuration=Debug /p:Platform=x64
 
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@v4

@@ -91,7 +91,7 @@
     <ClCompile Include="..\sktoolslib\CircularLog.cpp">
       <Filter>sktoolslib</Filter>
     </ClCompile>
-    <ClCompile Include="..\base4k\base4k.c">
+    <ClCompile Include="..\..\shared\base4k\base4k.c">
       <Filter>base4k</Filter>
     </ClCompile>
   </ItemGroup>
@@ -198,7 +198,7 @@
     <ClInclude Include="..\sktoolslib\CircularLog.h">
       <Filter>sktoolslib</Filter>
     </ClInclude>
-    <ClInclude Include="..\base4k\base4k.h">
+    <ClInclude Include="..\..\shared\base4k\base4k.h">
       <Filter>base4k</Filter>
     </ClInclude>
     <ClInclude Include="COMPtrs.h">

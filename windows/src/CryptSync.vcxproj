@@ -310,7 +310,7 @@
     <None Include="version.in" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\base4k\base4k.h" />
+    <ClInclude Include="..\..\shared\base4k\base4k.h" />
     <ClInclude Include="..\sktoolslib\AeroControls.h" />
     <ClInclude Include="..\sktoolslib\AeroGlass.h" />
     <ClInclude Include="..\sktoolslib\BaseDialog.h" />
@@ -348,7 +348,7 @@
     <ClInclude Include="UpdateDlg.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\base4k\base4k.c">
+    <ClCompile Include="..\..\shared\base4k\base4k.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
@@ -405,7 +405,7 @@
     <ResourceCompile Include="CryptSync.rc" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\lzma\7Zip.vcxproj">
+    <ProjectReference Include="..\..\shared\lzma\7Zip.vcxproj">
       <Project>{1eb8b4af-2f14-4379-8875-b75c1ec7c9f2}</Project>
       <UseLibraryDependencyInputs>true</UseLibraryDependencyInputs>
     </ProjectReference>

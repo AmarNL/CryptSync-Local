@@ -33,7 +33,7 @@
     <ClCompile Include="..\sktoolslib\CircularLog.cpp">
       <Filter>sktoolslib</Filter>
     </ClCompile>
-    <ClCompile Include="..\base4k\base4k.c">
+    <ClCompile Include="..\..\shared\base4k\base4k.c">
       <Filter>CryptSync</Filter>
     </ClCompile>
     <ClCompile Include="..\sktoolslib\TempFile.cpp">
@@ -78,7 +78,7 @@
     <ClInclude Include="..\sktoolslib\CircularLog.h">
       <Filter>sktoolslib</Filter>
     </ClInclude>
-    <ClInclude Include="..\base4k\base4k.h">
+    <ClInclude Include="..\..\shared\base4k\base4k.h">
       <Filter>CryptSync</Filter>
     </ClInclude>
     <ClInclude Include="..\sktoolslib\TempFile.h">
