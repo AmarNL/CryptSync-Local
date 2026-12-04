@@ -36,8 +36,70 @@
 #include <algorithm>
 #include <comdef.h>
 
-#include "../base4k/base4k.h"
-#include "../lzma/Wrapper-CPP/C7Zip.h"
+#include "../../shared/base4k/base4k.h"
+#include "../../shared/lzma/Wrapper-CPP/C7Zip.h"
+
+#include <filesystem>
+
+namespace
+{
+/// Compares two file times. FAT drives only store times to two seconds, so on those a difference below four seconds counts as equal.
+LONG CompareTimes(const FILETIME& ft1, const FILETIME& ft2, bool fat)
+{
+    if (fat)
+    {
+        constexpr ULONGLONG twoSeconds = 20000000ULL;
+        auto                roundUp    = [](const FILETIME& ft) {
+            const ULONGLONG t = (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) + ft.dwLowDateTime;
+            return (t + twoSeconds - 1) / twoSeconds * twoSeconds;
+        };
+        const ULONGLONG t1 = roundUp(ft1);
+        const ULONGLONG t2 = roundUp(ft2);
+        if ((t1 > t2 ? t1 - t2 : t2 - t1) < 2 * twoSeconds)
+            return 0;
+        return t1 < t2 ? -1 : 1;
+    }
+    return CompareFileTime(&ft1, &ft2);
+}
+
+/// Copies a file, and creates the target folder if it doesn't exist yet.
+bool CopyFileAndCreateFolder(const std::wstring& from, const std::wstring& to)
+{
+    if (CopyFile(from.c_str(), to.c_str(), FALSE))
+        return true;
+    CPathUtils::CreateRecursiveDirectory(to.substr(0, to.find_last_of('\\')));
+    return !!CopyFile(from.c_str(), to.c_str(), FALSE);
+}
+
+/// Puts a finished file in place of another one. The old file stays untouched until the new one is completely there.
+bool ReplaceWithFile(const std::wstring& newFile, const std::wstring& target)
+{
+    const std::wstring besideTarget = target + L".cryptsync-new.tmp";
+    if (CopyFileAndCreateFolder(newFile, besideTarget))
+    {
+        // ReplaceFile keeps the permissions of the old file, but only works if there is one
+        if (ReplaceFile(target.c_str(), besideTarget.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr) ||
+            MoveFileEx(besideTarget.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+            return true;
+    }
+    DeleteFile(besideTarget.c_str());
+    return false;
+}
+
+/// Returns the only file in a folder, or an empty string if there isn't exactly one.
+std::wstring GetOnlyFile(const std::wstring& folder)
+{
+    std::wstring    result;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec))
+    {
+        if (!result.empty() || !entry.is_regular_file(ec))
+            return {};
+        result = entry.path().wstring();
+    }
+    return result;
+}
+} // namespace
 
 CFolderSync::CFolderSync()
     : m_parentWnd(nullptr)
@@ -417,45 +479,7 @@ void CFolderSync::SyncFile(const std::wstring& plainPath, const PairData& pt)
         return;
     if (fDdataCrypt.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         return;
-    LONG cmp = CompareFileTime(&fDataOrig.ftLastWriteTime, &fDdataCrypt.ftLastWriteTime);
-    if (pt.m_fat)
-    {
-        // round up to two seconds accuracy
-        ULONGLONG qwResult;
-        qwResult = (static_cast<ULONGLONG>(fDataOrig.ftLastWriteTime.dwHighDateTime) << 32) + fDataOrig.ftLastWriteTime.dwLowDateTime;
-        if (qwResult % 20000000UL)
-        {
-            qwResult += 20000000UL;
-            qwResult /= 20000000UL;
-            qwResult *= 20000000UL;
-        }
-        fDataOrig.ftLastWriteTime.dwLowDateTime  = static_cast<DWORD>(qwResult & 0xFFFFFFFF);
-        fDataOrig.ftLastWriteTime.dwHighDateTime = static_cast<DWORD>(qwResult >> 32);
-
-        ULONGLONG qwResult2                      = (static_cast<ULONGLONG>(fDdataCrypt.ftLastWriteTime.dwHighDateTime) << 32) + fDdataCrypt.ftLastWriteTime.dwLowDateTime;
-        if (qwResult2 % 20000000UL)
-        {
-            qwResult2 += 20000000UL;
-            qwResult2 /= 20000000UL;
-            qwResult2 *= 20000000UL;
-        }
-        fDdataCrypt.ftLastWriteTime.dwLowDateTime  = static_cast<DWORD>(qwResult2 & 0xFFFFFFFF);
-        fDdataCrypt.ftLastWriteTime.dwHighDateTime = static_cast<DWORD>(qwResult2 >> 32);
-        cmp                                        = CompareFileTime(&fDataOrig.ftLastWriteTime, &fDdataCrypt.ftLastWriteTime);
-
-        // if the difference is smaller than 4 seconds (twice the FAT limit),
-        // then assume the times are equal.
-        if (qwResult > qwResult2)
-        {
-            if ((qwResult - qwResult2) < 40000000UL)
-                cmp = 0;
-        }
-        else
-        {
-            if ((qwResult2 - qwResult) < 40000000UL)
-                cmp = 0;
-        }
-    }
+    const LONG cmp = CompareTimes(fDataOrig.ftLastWriteTime, fDdataCrypt.ftLastWriteTime, pt.m_fat);
     if (cmp < 0)
     {
         CCircularLog::Instance()(L"INFO:    original file is older: %s : %s, %s : %s",
@@ -470,12 +494,7 @@ void CFolderSync::SyncFile(const std::wstring& plainPath, const PairData& pt)
             if (bCopyOnly)
             {
                 CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), crypt.c_str(), orig.c_str());
-                if (!CopyFile(crypt.c_str(), orig.c_str(), FALSE))
-                {
-                    std::wstring targetFolder = orig.substr(0, orig.find_last_of('\\'));
-                    CPathUtils::CreateRecursiveDirectory(targetFolder);
-                    CopyFile(crypt.c_str(), orig.c_str(), FALSE);
-                }
+                CopyFileAndCreateFolder(crypt, orig);
             }
             else
                 DecryptFile(orig, crypt, pt.m_password, fd, pt.m_useGpg);
@@ -495,14 +514,7 @@ void CFolderSync::SyncFile(const std::wstring& plainPath, const PairData& pt)
             if (bCopyOnly)
             {
                 CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), orig.c_str(), crypt.c_str());
-                bool bCopyFileResult = CopyFile(orig.c_str(), crypt.c_str(), FALSE);
-                if (!bCopyFileResult)
-                {
-                    std::wstring targetFolder = crypt.substr(0, crypt.find_last_of('\\'));
-                    CPathUtils::CreateRecursiveDirectory(targetFolder);
-                    bCopyFileResult = CopyFile(orig.c_str(), crypt.c_str(), FALSE);
-                }
-                if (bCopyFileResult && pt.m_ResetOriginalArchAttr)
+                if (CopyFileAndCreateFolder(orig, crypt) && pt.m_ResetOriginalArchAttr)
                 {
                     // Reset archive attribute on original file
                     AdjustFileAttributes(orig.c_str(), FILE_ATTRIBUTE_ARCHIVE, 0);
@@ -637,17 +649,10 @@ int CFolderSync::SyncFolder(const PairData& pt)
                     std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
                     std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                     CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), origPath.c_str(), cryptPath.c_str());
-                    bool bCopyFileResult = CopyFile(origPath.c_str(), cryptPath.c_str(), FALSE);
-                    if (!bCopyFileResult)
-                    {
-                        std::wstring targetFolder = cryptPath;
-                        targetFolder              = targetFolder.substr(0, targetFolder.find_last_of('\\'));
-                        CPathUtils::CreateRecursiveDirectory(targetFolder);
-                        bCopyFileResult = CopyFile(origPath.c_str(), cryptPath.c_str(), FALSE);
-                        if (!bCopyFileResult) // Original file did not use !, need to confirm with author
-                            retVal |= ErrorCopy;
-                    }
-                    if (bCopyFileResult && pt.m_ResetOriginalArchAttr)
+                    const bool copied = CopyFileAndCreateFolder(origPath, cryptPath);
+                    if (!copied)
+                        retVal |= ErrorCopy;
+                    if (copied && pt.m_ResetOriginalArchAttr)
                     {
                         // Reset archive attribute on original file
                         AdjustFileAttributes(origPath.c_str(), FILE_ATTRIBUTE_ARCHIVE, 0);
@@ -688,54 +693,7 @@ int CFolderSync::SyncFolder(const PairData& pt)
         }
         else
         {
-            LONG cmp = 0;
-            if (pt.m_fat)
-            {
-                // round up to two seconds accuracy
-                FILETIME ft1{};
-                ft1.dwLowDateTime  = it->second.ft.dwLowDateTime;
-                ft1.dwHighDateTime = it->second.ft.dwHighDateTime;
-                FILETIME ft2{};
-                ft2.dwLowDateTime  = cryptIt->second.ft.dwLowDateTime;
-                ft2.dwHighDateTime = cryptIt->second.ft.dwHighDateTime;
-
-                ULONGLONG qwResult;
-                qwResult = (static_cast<ULONGLONG>(ft1.dwHighDateTime) << 32) + ft1.dwLowDateTime;
-                if (qwResult % 20000000UL)
-                {
-                    qwResult += 20000000UL;
-                    qwResult /= 20000000UL;
-                    qwResult *= 20000000UL;
-                }
-                ft1.dwLowDateTime   = static_cast<DWORD>(qwResult & 0xFFFFFFFF);
-                ft1.dwHighDateTime  = static_cast<DWORD>(qwResult >> 32);
-
-                ULONGLONG qwResult2 = (static_cast<ULONGLONG>(ft2.dwHighDateTime) << 32) + ft2.dwLowDateTime;
-                if (qwResult2 % 20000000UL)
-                {
-                    qwResult2 += 20000000UL;
-                    qwResult2 /= 20000000UL;
-                    qwResult2 *= 20000000UL;
-                }
-                ft2.dwLowDateTime  = static_cast<DWORD>(qwResult2 & 0xFFFFFFFF);
-                ft2.dwHighDateTime = static_cast<DWORD>(qwResult2 >> 32);
-
-                cmp                = CompareFileTime(&ft1, &ft2);
-                // if the difference is smaller than 4 seconds (twice the FAT limit),
-                // then assume the times are equal.
-                if (qwResult > qwResult2)
-                {
-                    if ((qwResult - qwResult2) < 40000000UL)
-                        cmp = 0;
-                }
-                else
-                {
-                    if ((qwResult2 - qwResult) < 40000000UL)
-                        cmp = 0;
-                }
-            }
-            else
-                cmp = CompareFileTime(&it->second.ft, &cryptIt->second.ft);
+            const LONG cmp = CompareTimes(it->second.ft, cryptIt->second.ft, pt.m_fat);
             if (cmp < 0)
             {
                 CCircularLog::Instance()(L"INFO:    original file is older: %s : %s, %s : %s",
@@ -751,14 +709,8 @@ int CFolderSync::SyncFolder(const PairData& pt)
                         std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
                         std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                         CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), cryptPath.c_str(), origPath.c_str());
-                        if (!CopyFile(cryptPath.c_str(), origPath.c_str(), FALSE))
-                        {
-                            std::wstring targetFolder = pt.m_origPath + L"\\" + it->first;
-                            targetFolder              = targetFolder.substr(0, targetFolder.find_last_of('\\'));
-                            CPathUtils::CreateRecursiveDirectory(targetFolder);
-                            if (!CopyFile(cryptPath.c_str(), origPath.c_str(), FALSE))
-                                retVal |= ErrorCopy;
-                        }
+                        if (!CopyFileAndCreateFolder(cryptPath, origPath))
+                            retVal |= ErrorCopy;
                     }
                     else
                     {
@@ -784,17 +736,10 @@ int CFolderSync::SyncFolder(const PairData& pt)
                         std::wstring cryptPath = CPathUtils::Append(pt.m_cryptPath, it->first);
                         std::wstring origPath  = CPathUtils::Append(pt.m_origPath, it->first);
                         CCircularLog::Instance()(_T("INFO:    copy file %s to %s"), origPath.c_str(), cryptPath.c_str());
-                        bool bCopyFileResult = CopyFile(origPath.c_str(), cryptPath.c_str(), FALSE);
-                        if (!bCopyFileResult)
-                        {
-                            std::wstring targetFolder = pt.m_cryptPath + L"\\" + it->first;
-                            targetFolder              = targetFolder.substr(0, targetFolder.find_last_of('\\'));
-                            CPathUtils::CreateRecursiveDirectory(targetFolder);
-                            bCopyFileResult = CopyFile(origPath.c_str(), cryptPath.c_str(), FALSE);
-                            if (!bCopyFileResult)
-                                retVal |= ErrorCopy;
-                        }
-                        if (bCopyFileResult && pt.m_ResetOriginalArchAttr)
+                        const bool copied = CopyFileAndCreateFolder(origPath, cryptPath);
+                        if (!copied)
+                            retVal |= ErrorCopy;
+                        if (copied && pt.m_ResetOriginalArchAttr)
                         {
                             // Clear archive attibute
                             AdjustFileAttributes(origPath.c_str(), FILE_ATTRIBUTE_ARCHIVE, 0);
@@ -1086,22 +1031,7 @@ bool CFolderSync::EncryptFile(const std::wstring& orig, const std::wstring& cryp
 
                 // Do equivalent of Z-zip's -stl option and set archive time based on archive's file timestamp
                 // This is required to ensure future sync operations work (based on source / encrypted file's last-modified date)
-                int  retry = 5;
-                bool bRet  = true;
-                do
-                {
-                    if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
-                        break;
-                    CAutoFile hFileCrypt = CreateFile(crypt.c_str(), GENERIC_WRITE | GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-                    if (hFileCrypt.IsValid())
-                    {
-                        bRet = !!SetFileTime(hFileCrypt, nullptr, nullptr, &fd.ft);
-                    }
-                    else
-                        bRet = false;
-                    if (!bRet)
-                        Sleep(200);
-                } while (!bRet && (retry-- > 0));
+                const bool bRet = SetWriteTime(crypt, fd.ft);
                 if (!bRet) // Should archive file be erased in this case (future sync will be unreliable due to incorrect date)?
                     CCircularLog::Instance()(_T("INFO:    failed to set file time on %s"), crypt.c_str());
                 CAutoWriteLock locker(m_failureGuard);
@@ -1145,21 +1075,7 @@ bool CFolderSync::EncryptFile(const std::wstring& orig, const std::wstring& cryp
         }
 
         // set the file timestamp
-        int retry = 5;
-        do
-        {
-            if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
-                break;
-            CAutoFile hFileCrypt = CreateFile(crypt.c_str(), GENERIC_WRITE | GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-            if (hFileCrypt.IsValid())
-            {
-                bRet = !!SetFileTime(hFileCrypt, nullptr, nullptr, &fd.ft);
-            }
-            else
-                bRet = false;
-            if (!bRet)
-                Sleep(200);
-        } while (!bRet && (retry-- > 0));
+        bRet = SetWriteTime(crypt, fd.ft);
         if (!bRet) // Should archive file be erased in this case (future sync will be unreliable due to incorrect date)?
             CCircularLog::Instance()(_T("INFO:    failed to set file time on %s"), crypt.c_str());
         CAutoWriteLock locker(m_failureGuard);
@@ -1180,13 +1096,17 @@ bool CFolderSync::DecryptFile(const std::wstring& orig, const std::wstring& cryp
 {
     CTraceToOutputDebugString::Instance()(_T(__FUNCTION__) _T(": decrypt file %s to %s\n"), crypt.c_str(), orig.c_str());
     CCircularLog::Instance()(_T("INFO:    decrypt file %s to %s"), crypt.c_str(), orig.c_str());
-    size_t slashPos = orig.find_last_of('\\');
-    if (slashPos == std::string::npos)
+    if (orig.find_last_of('\\') == std::wstring::npos)
         return false;
-    std::wstring targetFolder = orig.substr(0, slashPos);
-    size_t       bufLen       = orig.size() + crypt.size() + password.size() + 1000;
-    auto         cmdlineBuf   = std::make_unique<wchar_t[]>(bufLen);
 
+    // Decrypt into a temporary folder first. If that fails, for example because the encrypted file
+    // is damaged or only half downloaded, the original file must stay as it is.
+    const std::wstring tempFolder = CPathUtils::GetTempFilePath();
+    DeleteFile(tempFolder.c_str());
+    CreateDirectory(tempFolder.c_str(), nullptr);
+    OnOutOfScope(std::error_code ec; std::filesystem::remove_all(tempFolder, ec););
+
+    bool bRet = false;
     if (!useGpg || password.empty())
     {
         if (password.empty())
@@ -1203,95 +1123,59 @@ bool CFolderSync::DecryptFile(const std::wstring& orig, const std::wstring& cryp
         extractor.SetArchivePath(crypt);
         extractor.SetCompressionFormat(CompressionFormat::SevenZip, 9);
         extractor.SetCallback(progressFunc);
-        CPathUtils::CreateRecursiveDirectory(targetFolder);
-        if (extractor.Extract(targetFolder))
-        {
-            // Setting the file last write time is usually not required: 7zip will have set it based on archive content, even
-            // for files with read-only attributes (code below logs error msg for those files).
-            //
-            // but it is possible that the encrypted file has the last-write-time changed (i.e. different from the source file).
-            // so we check here if the file time is correct and if not, try to adjust it.
-            int  retry = 5;
-            bool bRet  = true;
-            do
-            {
-                if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
-                    break;
-
-                CAutoFile hFile = CreateFile(orig.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-                if (hFile.IsValid())
-                {
-                    FILETIME ftCreate{};
-                    bRet = !!GetFileTime(hFile, nullptr, nullptr, &ftCreate);
-                    if (bRet)
-                    {
-                        bRet = CompareFileTime(&fd.ft, &ftCreate) == 0;
-                    }
-                    if (!bRet)
-                    {
-                        hFile.CloseHandle();
-                        hFile = CreateFile(orig.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-                        bRet  = !!SetFileTime(hFile, nullptr, nullptr, &fd.ft);
-                    }
-                }
-                else
-                    bRet = false;
-                if (!bRet)
-                    Sleep(200);
-            } while (!bRet && (retry-- > 0));
-            if (!bRet)
-                CCircularLog::Instance()(_T("ERROR:   failed to set file time on %s"), orig.c_str());
-            CAutoWriteLock locker(m_failureGuard);
-            m_failures.erase(orig);
-            return true;
-        }
-        else
-        {
-            DeleteFile(orig.c_str());
-            CAutoWriteLock locker(m_failureGuard);
-            m_failures[orig] = Decrypt;
-            CCircularLog::Instance()(L"ERROR:   Failed to decrypt file \"%s\" to \"%s\"", crypt.c_str(), orig.c_str());
-            return false;
-        }
-    }
-
-    swprintf_s(cmdlineBuf.get(), bufLen, L"\"%s\" --yes --batch --passphrase \"%s\" -o \"%s\" \"%s\" ", m_gnuPg.c_str(), password.c_str(), orig.c_str(), crypt.c_str());
-    {
-        CAutoWriteLock nLocker(m_notingGuard);
-        m_notifyIgnores.insert(orig);
-    }
-    bool bRet = RunGPG(cmdlineBuf.get(), targetFolder);
-    if (bRet)
-    {
-        // set the file timestamp
-        int retry = 5;
-        do
-        {
-            if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
-                break;
-            CAutoFile hFile = CreateFile(orig.c_str(), GENERIC_WRITE | GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-            if (hFile.IsValid())
-            {
-                bRet = !!SetFileTime(hFile, nullptr, nullptr, &fd.ft);
-            }
-            else
-                bRet = false;
-            if (!bRet)
-                Sleep(200);
-        } while (!bRet && (retry-- > 0));
-        if (!bRet)
-            CCircularLog::Instance()(_T("ERROR:   failed to set file time on %s"), orig.c_str());
-        CAutoWriteLock locker(m_failureGuard);
-        m_failures.erase(orig);
+        bRet = extractor.Extract(CPathUtils::AdjustForMaxPath(tempFolder, true));
     }
     else
     {
-        DeleteFile(orig.c_str());
+        const std::wstring tempFile   = tempFolder + L"\\decrypted";
+        const size_t       bufLen     = tempFile.size() + crypt.size() + password.size() + 1000;
+        auto               cmdlineBuf = std::make_unique<wchar_t[]>(bufLen);
+        swprintf_s(cmdlineBuf.get(), bufLen, L"\"%s\" --yes --batch --passphrase \"%s\" -o \"%s\" \"%s\" ", m_gnuPg.c_str(), password.c_str(), tempFile.c_str(), crypt.c_str());
+        {
+            CAutoWriteLock nLocker(m_notingGuard);
+            m_notifyIgnores.insert(orig);
+        }
+        bRet = RunGPG(cmdlineBuf.get(), tempFolder);
+    }
+
+    if (bRet)
+    {
+        const std::wstring decrypted = GetOnlyFile(CPathUtils::AdjustForMaxPath(tempFolder, true));
+        bRet                         = !decrypted.empty() && ReplaceWithFile(decrypted, orig);
+    }
+    if (!bRet)
+    {
         CAutoWriteLock locker(m_failureGuard);
         m_failures[orig] = Decrypt;
         CCircularLog::Instance()(L"ERROR:   Failed to decrypt file \"%s\" to \"%s\"", crypt.c_str(), orig.c_str());
+        return false;
     }
-    return bRet;
+
+    if (!SetWriteTime(orig, fd.ft))
+        CCircularLog::Instance()(_T("ERROR:   failed to set file time on %s"), orig.c_str());
+    CAutoWriteLock locker(m_failureGuard);
+    m_failures.erase(orig);
+    return true;
+}
+
+bool CFolderSync::SetWriteTime(const std::wstring& path, const FILETIME& ft) const
+{
+    // another program may still have the file open, so try a few times
+    for (int retry = 0; retry < 6; ++retry)
+    {
+        if (m_pProgDlg && m_pProgDlg->HasUserCancelled())
+            return true;
+        if (retry > 0)
+            Sleep(200);
+        // read-only files can't be opened for writing, but often already have the correct time
+        WIN32_FILE_ATTRIBUTE_DATA data = {};
+        if (GetFileAttributesEx(path.c_str(), GetFileExInfoStandard, &data) && (CompareFileTime(&data.ftLastWriteTime, &ft) == 0))
+            return true;
+        CAutoFile hFile = CreateFile(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (hFile.IsValid() && SetFileTime(hFile, nullptr, nullptr, &ft))
+            return true;
+    }
+    return false;
 }
 
 std::wstring CFolderSync::GetDecryptedFilename(const std::wstring& filename, const std::wstring& password, bool encryptName, bool newEncryption, bool use7Z, bool useGpg)
@@ -1361,6 +1245,7 @@ std::wstring CFolderSync::GetDecryptedFilename(const std::wstring& filename, con
                     for (auto it = names.cbegin(); it != names.cend(); ++it)
                     {
                         std::string name = CUnicodeUtils::StdGetUTF8(*it);
+                        decryptName.clear(); // don't reuse the name of the folder before it
                         dwLength         = static_cast<DWORD>(name.size() + 1024); // 1024 bytes should be enough for padding
                         auto buffer      = std::make_unique<BYTE[]>(dwLength);
 

@@ -90,6 +90,7 @@ private:
     std::map<std::wstring, FileData, ci_lessW> GetFileList(bool orig, const std::wstring& path, const std::wstring& password, bool encnames, bool encnamesnew, bool use7Z, bool useGpg, DWORD& error) const;
     bool                                       EncryptFile(const std::wstring& orig, const std::wstring& crypt, const std::wstring& password, const FileData& fd, bool useGpg, bool noCompress, int compresssize, bool resetArchAttr);
     bool                                       DecryptFile(const std::wstring& orig, const std::wstring& crypt, const std::wstring& password, const FileData& fd, bool useGpg);
+    bool                                       SetWriteTime(const std::wstring& path, const FILETIME& ft) const;
     static std::wstring                        GetFileTimeStringForLog(const FILETIME& ft);
     bool                                       RunGPG(LPWSTR cmdline, const std::wstring& cwd) const;
     // Would AdjustFileAttributes be a candidate for sktools?

@@ -24,6 +24,12 @@
 #include <algorithm>
 #include <cassert>
 
+/// The registry path of a setting that belongs to folder pair number `pair`.
+static std::wstring SettingKey(const wchar_t* name, int pair)
+{
+    return L"Software\\CryptSync\\" + std::wstring(name) + std::to_wstring(pair);
+}
+
 void PairData::UpdateVec(std::wstring& s, std::vector<std::wstring>& v)
 {
     std::transform(s.begin(), s.end(), s.begin(), ::towlower);
@@ -97,84 +103,66 @@ void CPairs::InitPairList()
     {
         PairData pd;
 
-        WCHAR key[MAX_PATH];
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairOrig%d", p);
-        CRegStdString origPathReg(key);
+        CRegStdString origPathReg(SettingKey(L"SyncPairOrig", p));
         pd.m_origPath = origPathReg;
         if (pd.m_origPath.empty())
             break;
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCrypt%d", p);
-        CRegStdString cryptPathReg(key);
+        CRegStdString cryptPathReg(SettingKey(L"SyncPairCrypt", p));
         pd.m_cryptPath = cryptPathReg;
         if (pd.m_cryptPath.empty())
             break;
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairPass%d", p);
-        CRegStdString passwordReg(key);
+        CRegStdString passwordReg(SettingKey(L"SyncPairPass", p));
         pd.m_password = passwordReg;
         if (pd.m_password.empty())
             break;
         pd.m_password = Decrypt(pd.m_password);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCryptOnly%d", p);
-        CRegStdString cryptOnlyReg(key);
+        CRegStdString cryptOnlyReg(SettingKey(L"SyncPairCryptOnly", p));
         pd.cryptOnly(cryptOnlyReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCopyOnly%d", p);
-        CRegStdString copyOnlyReg(key);
+        CRegStdString copyOnlyReg(SettingKey(L"SyncPairCopyOnly", p));
         pd.copyOnly(copyOnlyReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairNoSync%d", p);
-        CRegStdString noSyncReg(key);
+        CRegStdString noSyncReg(SettingKey(L"SyncPairNoSync", p));
         pd.noSync(noSyncReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEncnames%d", p);
-        CRegStdDWORD encNamesReg(key, TRUE);
+        CRegStdDWORD encNamesReg(SettingKey(L"SyncPairEncnames", p), TRUE);
         pd.m_encNames = !!static_cast<DWORD>(encNamesReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEncnamesNew%d", p);
-        CRegStdDWORD encNamesNewReg(key, FALSE);
+        CRegStdDWORD encNamesNewReg(SettingKey(L"SyncPairEncnamesNew", p), FALSE);
         pd.m_encNamesNew = !!static_cast<DWORD>(encNamesNewReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairOneWay%d", p);
-        CRegStdDWORD oneWayReg(key, static_cast<DWORD>(-1));
+        CRegStdDWORD oneWayReg(SettingKey(L"SyncPairOneWay", p), static_cast<DWORD>(-1));
         if (static_cast<DWORD>(oneWayReg) != static_cast<DWORD>(-1))
             pd.m_syncDir = (!!static_cast<DWORD>(oneWayReg) ? SrcToDst : BothWays);
         else
         {
-            swprintf_s(key, L"Software\\CryptSync\\SyncPairDir%d", p);
-            CRegStdDWORD syncDirReg(key, BothWays);
+            CRegStdDWORD syncDirReg(SettingKey(L"SyncPairDir", p), BothWays);
             pd.m_syncDir = static_cast<SyncDir>(static_cast<DWORD>(syncDirReg));
         }
         oneWayReg.removeValue();
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPair7zExt%d", p);
-        CRegStdDWORD zExtReg(key, FALSE);
+        CRegStdDWORD zExtReg(SettingKey(L"SyncPair7zExt", p), FALSE);
         pd.m_use7Z = !!static_cast<DWORD>(zExtReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\UseGPG%d", p);
-        CRegStdDWORD zGpgReg(key, FALSE);
+        CRegStdDWORD zGpgReg(SettingKey(L"UseGPG", p), FALSE);
         pd.m_useGpg = !!static_cast<DWORD>(zGpgReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairFAT%d", p);
-        CRegStdDWORD fatReg(key, FALSE);
+        CRegStdDWORD fatReg(SettingKey(L"SyncPairFAT", p), FALSE);
         pd.m_fat = !!static_cast<DWORD>(fatReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncDeleted%d", p);
-        CRegStdDWORD syncDelReg(key, TRUE);
+        CRegStdDWORD syncDelReg(SettingKey(L"SyncDeleted", p), TRUE);
         pd.m_syncDeleted = !!static_cast<DWORD>(syncDelReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCompressSize%d", p);
-        CRegStdDWORD compressSizeReg(key, 100);
+        CRegStdDWORD compressSizeReg(SettingKey(L"SyncPairCompressSize", p), 100);
         pd.m_compressSize = static_cast<DWORD>(compressSizeReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\ResetOriginalArchiveAttribute%d", p);
-        CRegStdDWORD resetOriginalArchiveAttrReg(key, FALSE);
+        CRegStdDWORD resetOriginalArchiveAttrReg(SettingKey(L"ResetOriginalArchiveAttribute", p), FALSE);
         pd.m_ResetOriginalArchAttr = !!static_cast<DWORD>(resetOriginalArchiveAttrReg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEnabled%d", p);
-        CRegStdDWORD enabledReg(key, TRUE);
+        CRegStdDWORD enabledReg(SettingKey(L"SyncPairEnabled", p), TRUE);
         pd.m_enabled = !!static_cast<DWORD>(enabledReg);
 
         if (std::find(cbegin(), cend(), pd) == cend())
@@ -188,147 +176,68 @@ void CPairs::SavePairs()
     int p = 0;
     for (auto it = cbegin(); (it != cend()) && (p < 200); ++it)
     {
-        WCHAR key[MAX_PATH];
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairOrig%d", p);
         // ReSharper disable CppEntityAssignedButNoRead
-        CRegStdString origPathReg(key, L"", true);
+        CRegStdString origPathReg(SettingKey(L"SyncPairOrig", p), L"", true);
         origPathReg = it->m_origPath;
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCrypt%d", p);
-        CRegStdString cryptPathReg(key, L"", true);
+        CRegStdString cryptPathReg(SettingKey(L"SyncPairCrypt", p), L"", true);
         cryptPathReg = it->m_cryptPath;
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairPass%d", p);
-        CRegStdString passwordReg(key, L"", true);
+        CRegStdString passwordReg(SettingKey(L"SyncPairPass", p), L"", true);
         passwordReg = Encrypt(it->m_password);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCryptOnly%d", p);
-        CRegStdString cryptOnlyReg(key, L"", true);
+        CRegStdString cryptOnlyReg(SettingKey(L"SyncPairCryptOnly", p), L"", true);
         cryptOnlyReg = it->cryptOnly();
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCopyOnly%d", p);
-        CRegStdString copyOnlyReg(key, L"", true);
+        CRegStdString copyOnlyReg(SettingKey(L"SyncPairCopyOnly", p), L"", true);
         copyOnlyReg = it->copyOnly();
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairNoSync%d", p);
-        CRegStdString noSyncReg(key, L"", true);
+        CRegStdString noSyncReg(SettingKey(L"SyncPairNoSync", p), L"", true);
         noSyncReg = it->noSync();
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEncnames%d", p);
-        CRegStdDWORD encNamesReg(key, TRUE, true);
+        CRegStdDWORD encNamesReg(SettingKey(L"SyncPairEncnames", p), TRUE, true);
         encNamesReg = static_cast<DWORD>(it->m_encNames);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEncnamesNew%d", p);
-        CRegStdDWORD encNamesNewReg(key, FALSE, true);
+        CRegStdDWORD encNamesNewReg(SettingKey(L"SyncPairEncnamesNew", p), FALSE, true);
         encNamesNewReg = static_cast<DWORD>(it->m_encNamesNew);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairDir%d", p);
-        CRegStdDWORD syncDirReg(key, BothWays, true);
+        CRegStdDWORD syncDirReg(SettingKey(L"SyncPairDir", p), BothWays, true);
         syncDirReg = static_cast<DWORD>(it->m_syncDir);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPair7zExt%d", p);
-        CRegStdDWORD zExtReg(key, FALSE, true);
+        CRegStdDWORD zExtReg(SettingKey(L"SyncPair7zExt", p), FALSE, true);
         zExtReg = static_cast<DWORD>(it->m_use7Z);
 
-        swprintf_s(key, L"Software\\CryptSync\\UseGPG%d", p);
-        CRegStdDWORD zGpgReg(key, FALSE, true);
+        CRegStdDWORD zGpgReg(SettingKey(L"UseGPG", p), FALSE, true);
         zGpgReg = static_cast<DWORD>(it->m_useGpg);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairFAT%d", p);
-        CRegStdDWORD fatReg(key, FALSE, true);
+        CRegStdDWORD fatReg(SettingKey(L"SyncPairFAT", p), FALSE, true);
         fatReg = static_cast<DWORD>(it->m_fat);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncDeleted%d", p);
-        CRegStdDWORD syncDelReg(key, TRUE, true);
+        CRegStdDWORD syncDelReg(SettingKey(L"SyncDeleted", p), TRUE, true);
         syncDelReg = static_cast<DWORD>(it->m_syncDeleted);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCompressSize%d", p);
-        CRegStdDWORD compressSizeReg(key, 100, true);
+        CRegStdDWORD compressSizeReg(SettingKey(L"SyncPairCompressSize", p), 100, true);
         compressSizeReg = static_cast<DWORD>(it->m_compressSize);
 
-        swprintf_s(key, L"Software\\CryptSync\\ResetOriginalArchiveAttribute%d", p);
-        CRegStdDWORD resetOriginalArchiveAttrReg(key, FALSE, true);
+        CRegStdDWORD resetOriginalArchiveAttrReg(SettingKey(L"ResetOriginalArchiveAttribute", p), FALSE, true);
         resetOriginalArchiveAttrReg = static_cast<DWORD>(it->m_ResetOriginalArchAttr);
 
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEnabled%d", p);
-        CRegStdDWORD enabledReg(key, TRUE, true);
+        CRegStdDWORD enabledReg(SettingKey(L"SyncPairEnabled", p), TRUE, true);
         enabledReg = static_cast<DWORD>(it->m_enabled);
         // ReSharper restore CppEntityAssignedButNoRead
 
         ++p;
     }
     // delete all possible remaining registry entries
-    while (p < 200)
+    for (; p < 200; ++p)
     {
-        WCHAR key[MAX_PATH];
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairOrig%d", p);
-        CRegStdString origPathReg(key);
-        origPathReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCrypt%d", p);
-        CRegStdString cryptPathReg(key);
-        cryptPathReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairPass%d", p);
-        CRegStdString passwordReg(key);
-        passwordReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCryptOnly%d", p);
-        CRegStdString cryptOnlyReg(key);
-        cryptOnlyReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCopyOnly%d", p);
-        CRegStdString copyOnlyReg(key);
-        copyOnlyReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairNoSync%d", p);
-        CRegStdString noSyncReg(key);
-        noSyncReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEncnames%d", p);
-        CRegStdDWORD encNamesReg(key);
-        encNamesReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEncnamesNew%d", p);
-        CRegStdDWORD encNamesNewReg(key);
-        encNamesNewReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairDir%d", p);
-        CRegStdDWORD syncDirReg(key);
-        syncDirReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairOneWay%d", p);
-        CRegStdDWORD oneWayReg(key);
-        oneWayReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPair7zExt%d", p);
-        CRegStdDWORD zExtReg(key);
-        zExtReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\UseGPG%d", p);
-        CRegStdDWORD zGpgReg(key);
-        zGpgReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncDeleted%d", p);
-        CRegStdDWORD syncDelReg(key);
-        syncDelReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairFAT%d", p);
-        CRegStdDWORD fatReg(key);
-        fatReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairCompressSize%d", p);
-        CRegStdDWORD compressSizeReg(key);
-        compressSizeReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\ResetOriginalArchiveAttribute%d", p);
-        CRegStdDWORD resetOriginalArchiveAttrReg(key);
-        resetOriginalArchiveAttrReg.removeValue();
-
-        swprintf_s(key, L"Software\\CryptSync\\SyncPairEnabled%d", p);
-        CRegStdDWORD enabledReg(key);
-        enabledReg.removeValue();
-        ++p;
+        for (const auto name : {L"SyncPairOrig", L"SyncPairCrypt", L"SyncPairPass", L"SyncPairCryptOnly", L"SyncPairCopyOnly", L"SyncPairNoSync",
+                                L"SyncPairEncnames", L"SyncPairEncnamesNew", L"SyncPairDir", L"SyncPairOneWay", L"SyncPair7zExt", L"UseGPG",
+                                L"SyncDeleted", L"SyncPairFAT", L"SyncPairCompressSize", L"ResetOriginalArchiveAttribute", L"SyncPairEnabled"})
+        {
+            CRegStdString reg(SettingKey(name, p));
+            reg.removeValue();
+        }
     }
 }
 

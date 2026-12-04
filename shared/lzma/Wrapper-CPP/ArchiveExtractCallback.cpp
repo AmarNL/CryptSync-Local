@@ -166,8 +166,12 @@ STDMETHODIMP ArchiveExtractCallback::PrepareOperation(Int32 /*askExtractMode*/)
     return S_OK;
 }
 
-STDMETHODIMP ArchiveExtractCallback::SetOperationResult(Int32 /*operationResult*/)
+STDMETHODIMP ArchiveExtractCallback::SetOperationResult(Int32 operationResult)
 {
+    // damaged data or a wrong password: stop, so the caller doesn't use the file
+    if (operationResult != NArchive::NExtract::NOperationResult::kOK)
+        return E_FAIL;
+
     if (m_absPath.empty())
     {
         if (m_callback)
