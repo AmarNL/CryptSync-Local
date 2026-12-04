@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1 (4 December 2026)
+
+Linux 1.1, Mac 1.1. The Windows version hasn't changed.
+
+**New**
+- Linux version, which uses the same encrypted folders as the Windows and Mac versions.
+
+**Changed**
+- The Mac and Linux versions share their sync code.
+- Mac: after you change a folder's password, its sync starts fresh.
+
 ## 1.0 (4 December 2026)
 
 Windows 1.4.12 build 524, Mac 1.0.
